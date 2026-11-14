@@ -29,6 +29,27 @@ describe("player data", () => {
     expect(osu.apiCalls()).toHaveLength(1);
   });
 
+  it("drops player answers older than five minutes", async () => {
+    osu = fakeOsu((url) => (url.pathname === "/api/v2/users/8/osu" ? Response.json(user) : undefined));
+    await runInDurableObject(gate(), async (_: OsuGate, state) => {
+      state.storage.sql.exec(
+        "INSERT INTO cache (path, status, body, at) VALUES (?, ?, ?, ?)",
+        "/users/9/osu?key=id",
+        200,
+        "{}",
+        Date.now() - 6 * 60_000,
+      );
+    });
+    await SELF.fetch("https://api.test/v1/osu/users/8/osu?key=id");
+    const paths = await runInDurableObject(gate(), async (_: OsuGate, state) =>
+      state.storage.sql
+        .exec<{ path: string }>("SELECT path FROM cache")
+        .toArray()
+        .map((row) => row.path),
+    );
+    expect(paths).toEqual(["/users/8/osu?key=id"]);
+  });
+
   it("keeps osu!'s 404", async () => {
     osu = fakeOsu(() => undefined);
     const response = await SELF.fetch("https://api.test/v1/osu/users/Nobody/osu?key=username");

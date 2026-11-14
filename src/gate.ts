@@ -228,10 +228,11 @@ export class OsuGate extends DurableObject<Env> {
       return { kind: "busy_today" };
     }
     const now = Date.now();
+    this.ctx.storage.sql.exec("DELETE FROM cache WHERE at <= ?", now - CACHE_MS);
     const cached = this.ctx.storage.sql
-      .exec<{ status: number; body: string; at: number }>("SELECT status, body, at FROM cache WHERE path = ?", path)
+      .exec<{ status: number; body: string }>("SELECT status, body FROM cache WHERE path = ?", path)
       .toArray()[0];
-    if (cached && now - cached.at < CACHE_MS) {
+    if (cached) {
       return { kind: "ok", status: cached.status, body: cached.body };
     }
     const token = await this.ctx.storage.get<Token>("token");

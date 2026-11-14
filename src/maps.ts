@@ -1,0 +1,131 @@
+export const MAX_IDS = 500;
+export const MAX_MD5S = 200;
+export const MAX_BODY = 64 * 1024;
+
+const SCAN = /^[A-Za-z0-9_-]{16,64}$/;
+const MD5 = /^[0-9a-f]{32}$/;
+const FINAL = new Set(["ranked", "approved", "loved"]);
+const STALE_STATUS_S = 7 * 86_400;
+const STALE_MISSING_S = 30 * 86_400;
+const PARAMS = 100;
+
+export interface MapsRequest {
+  scan: string;
+  ids: number[];
+  md5s: string[];
+}
+
+export interface Lookup {
+  bodies: string[];
+  missingIds: number[];
+  missingMd5s: string[];
+  pendingIds: number[];
+  pendingMd5s: string[];
+}
+
+interface MapRow {
+  beatmap_id: number;
+  md5: string;
+  status: string;
+  body: string;
+  checked_at: number;
+}
+
+export function parseMapsRequest(text: string): MapsRequest | null {
+  if (text.length > MAX_BODY) {
+    return null;
+  }
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (typeof data !== "object" || data === null) {
+    return null;
+  }
+  const { scan, ids, md5s } = data as Record<string, unknown>;
+  if (typeof scan !== "string" || !SCAN.test(scan)) {
+    return null;
+  }
+  if (!Array.isArray(ids) || ids.length > MAX_IDS || !ids.every((id) => Number.isInteger(id) && id > 0 && id < 2 ** 31)) {
+    return null;
+  }
+  if (!Array.isArray(md5s) || md5s.length > MAX_MD5S || !md5s.every((md5) => typeof md5 === "string" && MD5.test(md5))) {
+    return null;
+  }
+  return { scan, ids: [...new Set(ids as number[])], md5s: [...new Set(md5s as string[])] };
+}
+
+function chunks<T>(items: T[], size: number): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < items.length; i += size) {
+    out.push(items.slice(i, i + size));
+  }
+  return out;
+}
+
+function marks(count: number): string {
+  return Array.from({ length: count }, () => "?").join(",");
+}
+
+export async function lookUp(db: D1Database, request: MapsRequest, nowS: number): Promise<Lookup> {
+  const idChunks = chunks(request.ids, PARAMS);
+  const md5Chunks = chunks(request.md5s, PARAMS);
+  const statements = [
+    ...idChunks.map((chunk) =>
+      db.prepare(`SELECT beatmap_id, md5, status, body, checked_at FROM maps WHERE beatmap_id IN (${marks(chunk.length)})`).bind(...chunk),
+    ),
+    ...md5Chunks.map((chunk) =>
+      db.prepare(`SELECT beatmap_id, md5, status, body, checked_at FROM maps WHERE md5 IN (${marks(chunk.length)})`).bind(...chunk),
+    ),
+    ...idChunks.map((chunk) =>
+      db.prepare(`SELECT beatmap_id AS key, checked_at FROM missing_ids WHERE beatmap_id IN (${marks(chunk.length)})`).bind(...chunk),
+    ),
+    ...md5Chunks.map((chunk) =>
+      db.prepare(`SELECT md5 AS key, checked_at FROM missing_md5s WHERE md5 IN (${marks(chunk.length)})`).bind(...chunk),
+    ),
+  ];
+  const results = statements.length > 0 ? await db.batch(statements) : [];
+  const maps = results.slice(0, idChunks.length + md5Chunks.length).flatMap((result) => result.results as unknown as MapRow[]);
+  const missingRows = results.slice(idChunks.length + md5Chunks.length);
+  const fresh = (row: MapRow) => FINAL.has(row.status) || nowS - row.checked_at < STALE_STATUS_S;
+  const byId = new Map(maps.filter(fresh).map((row) => [row.beatmap_id, row]));
+  const byMd5 = new Map(maps.filter(fresh).map((row) => [row.md5, row]));
+  const missing = new Set(
+    missingRows
+      .flatMap((result) => result.results as unknown as { key: number | string; checked_at: number }[])
+      .filter((row) => nowS - row.checked_at < STALE_MISSING_S)
+      .map((row) => String(row.key)),
+  );
+  const bodies = new Map<number, string>();
+  const lookup: Lookup = { bodies: [], missingIds: [], missingMd5s: [], pendingIds: [], pendingMd5s: [] };
+  for (const id of request.ids) {
+    const row = byId.get(id);
+    if (row) {
+      bodies.set(row.beatmap_id, row.body);
+    } else if (missing.has(String(id))) {
+      lookup.missingIds.push(id);
+    } else {
+      lookup.pendingIds.push(id);
+    }
+  }
+  for (const md5 of request.md5s) {
+    const row = byMd5.get(md5);
+    if (row) {
+      bodies.set(row.beatmap_id, row.body);
+    } else if (missing.has(md5)) {
+      lookup.missingMd5s.push(md5);
+    } else {
+      lookup.pendingMd5s.push(md5);
+    }
+  }
+  lookup.bodies = [...bodies.values()];
+  return lookup;
+}
+
+export function mapsBody(lookup: Lookup, retryAfter: number | null): string {
+  return `{"beatmaps":[${lookup.bodies.join(",")}],"missing_ids":${JSON.stringify(lookup.missingIds)},"missing_md5s":${JSON.stringify(
+    lookup.missingMd5s,
+  )},"pending_ids":${JSON.stringify(lookup.pendingIds)},"pending_md5s":${JSON.stringify(lookup.pendingMd5s)},"retry_after":${JSON.stringify(retryAfter)}}`;
+}

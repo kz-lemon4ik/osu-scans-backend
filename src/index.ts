@@ -1,5 +1,6 @@
 import type { Env } from "./env";
 import type { GateAnswer } from "./gate";
+import { MAX_BODY, lookUp, mapsBody, parseMapsRequest } from "./maps";
 
 export { OsuGate } from "./gate";
 
@@ -64,6 +65,27 @@ function answer(result: GateAnswer): Response {
   }
 }
 
+async function maps(request: Request, env: Env, gate: DurableObjectStub<import("./gate").OsuGate>): Promise<Response> {
+  const declared = Number(request.headers.get("content-length") ?? "0");
+  if (declared > MAX_BODY) {
+    return json({ error: "bad_request" }, 400);
+  }
+  const parsed = parseMapsRequest(await request.text());
+  if (!parsed) {
+    return json({ error: "bad_request" }, 400);
+  }
+  const lookup = await lookUp(env.DB, parsed, Math.floor(Date.now() / 1000));
+  let retryAfter: number | null = null;
+  if (lookup.pendingIds.length > 0 || lookup.pendingMd5s.length > 0) {
+    const queued = await gate.enqueue(parsed.scan, lookup.pendingIds, lookup.pendingMd5s);
+    if (queued.kind === "busy_today") {
+      return json({ error: "busy_today" }, 503);
+    }
+    retryAfter = queued.retryAfter;
+  }
+  return new Response(mapsBody(lookup, retryAfter), { headers: { "content-type": "application/json" } });
+}
+
 export default {
   async fetch(request, env): Promise<Response> {
     const url = new URL(request.url);
@@ -73,6 +95,12 @@ export default {
         return json({ error: "method_not_allowed" }, 405, { allow: "GET" });
       }
       return json({ queue: await gate.stats(), rate_per_minute: Number(env.OSU_RATE_PER_MINUTE) });
+    }
+    if (url.pathname === "/v1/maps") {
+      if (request.method !== "POST") {
+        return json({ error: "method_not_allowed" }, 405, { allow: "POST" });
+      }
+      return maps(request, env, gate);
     }
     const route = playerRoute(url);
     if (route.kind === "none") {

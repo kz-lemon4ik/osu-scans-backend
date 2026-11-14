@@ -28,6 +28,8 @@ const BATCH = 50;
 const ITEM_TTL_MS = 24 * 3_600_000;
 const BACKOFF_CAP_MS = 300_000;
 const NEXT_RUN_MS = 1000;
+const SOURCE_CAP = 2000;
+const QUEUE_CAP = 50_000;
 
 interface BeatmapJson {
   id: number;
@@ -43,36 +45,51 @@ export class OsuGate extends DurableObject<Env> {
         "CREATE TABLE IF NOT EXISTS cache (path TEXT PRIMARY KEY, status INTEGER NOT NULL, body TEXT NOT NULL, at INTEGER NOT NULL)",
       );
       ctx.storage.sql.exec(
-        "CREATE TABLE IF NOT EXISTS queue (item TEXT PRIMARY KEY, scan TEXT NOT NULL, kind TEXT NOT NULL, value TEXT NOT NULL, added INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0, next_at INTEGER NOT NULL DEFAULT 0)",
+        "CREATE TABLE IF NOT EXISTS queue (item TEXT PRIMARY KEY, source TEXT NOT NULL, kind TEXT NOT NULL, value TEXT NOT NULL, added INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0, next_at INTEGER NOT NULL DEFAULT 0)",
       );
-      ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS scans (scan TEXT PRIMARY KEY, served INTEGER NOT NULL)");
+      ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS sources (source TEXT PRIMARY KEY, served INTEGER NOT NULL)");
     });
   }
 
   async stats(): Promise<QueueStats> {
     const row = this.ctx.storage.sql
-      .exec<{ maps: number; scans: number }>("SELECT COUNT(*) AS maps, COUNT(DISTINCT scan) AS scans FROM queue")
+      .exec<{ maps: number; scans: number }>("SELECT COUNT(*) AS maps, COUNT(DISTINCT source) AS scans FROM queue")
       .one();
     return { maps: row.maps, scans: row.scans };
   }
 
-  async enqueue(scan: string, ids: number[], md5s: string[]): Promise<EnqueueAnswer> {
+  async enqueue(source: string, ids: number[], md5s: string[]): Promise<EnqueueAnswer> {
     if (!(await this.admit())) {
       return { kind: "busy_today" };
     }
     const now = Date.now();
     const sql = this.ctx.storage.sql;
-    for (const id of ids) {
-      sql.exec("INSERT OR IGNORE INTO queue (item, scan, kind, value, added) VALUES (?, ?, 'id', ?, ?)", `id:${id}`, scan, String(id), now);
+    const total = sql.exec<{ count: number }>("SELECT COUNT(*) AS count FROM queue").one().count;
+    const mine = sql.exec<{ count: number }>("SELECT COUNT(*) AS count FROM queue WHERE source = ?", source).one().count;
+    let room = Math.max(0, Math.min(SOURCE_CAP - mine, QUEUE_CAP - total));
+    const items = [
+      ...ids.map((id) => ({ item: `id:${id}`, kind: "id", value: String(id) })),
+      ...md5s.map((md5) => ({ item: `md5:${md5}`, kind: "md5", value: md5 })),
+    ];
+    for (const entry of items) {
+      if (room === 0) {
+        break;
+      }
+      const inserted = sql.exec(
+        "INSERT OR IGNORE INTO queue (item, source, kind, value, added) VALUES (?, ?, ?, ?, ?)",
+        entry.item,
+        source,
+        entry.kind,
+        entry.value,
+        now,
+      ).rowsWritten;
+      room -= inserted > 0 ? 1 : 0;
     }
-    for (const md5 of md5s) {
-      sql.exec("INSERT OR IGNORE INTO queue (item, scan, kind, value, added) VALUES (?, ?, 'md5', ?, ?)", `md5:${md5}`, scan, md5, now);
-    }
-    sql.exec("INSERT OR IGNORE INTO scans (scan, served) VALUES (?, 0)", scan);
+    sql.exec("INSERT OR IGNORE INTO sources (source, served) VALUES (?, ?)", source, await this.nextTurn());
     if ((await this.ctx.storage.getAlarm()) === null) {
       await this.ctx.storage.setAlarm(now);
     }
-    const active = sql.exec<{ scans: number }>("SELECT COUNT(DISTINCT scan) AS scans FROM queue").one().scans;
+    const active = sql.exec<{ scans: number }>("SELECT COUNT(DISTINCT source) AS scans FROM queue").one().scans;
     const perMinute = Number(this.env.OSU_RATE_PER_MINUTE) - PLAYER_HEADROOM;
     return { kind: "queued", retryAfter: Math.min(60, Math.max(2, Math.ceil((Math.max(1, active) * 60) / perMinute))) };
   }
@@ -81,10 +98,10 @@ export class OsuGate extends DurableObject<Env> {
     const now = Date.now();
     const sql = this.ctx.storage.sql;
     sql.exec("DELETE FROM queue WHERE added < ?", now - ITEM_TTL_MS);
-    sql.exec("DELETE FROM scans WHERE scan NOT IN (SELECT DISTINCT scan FROM queue)");
+    sql.exec("DELETE FROM sources WHERE source NOT IN (SELECT DISTINCT source FROM queue)");
     const ready = sql
-      .exec<{ scan: string }>(
-        "SELECT s.scan FROM scans s WHERE EXISTS (SELECT 1 FROM queue q WHERE q.scan = s.scan AND q.next_at <= ?) ORDER BY s.served ASC, s.scan ASC LIMIT 1",
+      .exec<{ source: string }>(
+        "SELECT s.source FROM sources s WHERE EXISTS (SELECT 1 FROM queue q WHERE q.source = s.source AND q.next_at <= ?) ORDER BY s.served ASC, s.source ASC LIMIT 1",
         now,
       )
       .toArray()[0];
@@ -105,8 +122,8 @@ export class OsuGate extends DurableObject<Env> {
     }
     let items = sql
       .exec<{ item: string; value: string }>(
-        "SELECT item, value FROM queue WHERE scan = ? AND kind = 'id' AND next_at <= ? ORDER BY rowid LIMIT ?",
-        ready.scan,
+        "SELECT item, value FROM queue WHERE source = ? AND kind = 'id' AND next_at <= ? ORDER BY rowid LIMIT ?",
+        ready.source,
         now,
         BATCH,
       )
@@ -115,13 +132,13 @@ export class OsuGate extends DurableObject<Env> {
     if (!byId) {
       items = sql
         .exec<{ item: string; value: string }>(
-          "SELECT item, value FROM queue WHERE scan = ? AND kind = 'md5' AND next_at <= ? ORDER BY rowid LIMIT 1",
-          ready.scan,
+          "SELECT item, value FROM queue WHERE source = ? AND kind = 'md5' AND next_at <= ? ORDER BY rowid LIMIT 1",
+          ready.source,
           now,
         )
         .toArray();
     }
-    sql.exec("UPDATE scans SET served = ? WHERE scan = ?", now, ready.scan);
+    sql.exec("UPDATE sources SET served = ? WHERE source = ?", await this.nextTurn(), ready.source);
     try {
       const value = fresh ? token.value : await this.renewToken(now);
       const path = byId
@@ -245,6 +262,12 @@ export class OsuGate extends DurableObject<Env> {
       );
     }
     return { kind: "ok", status: response.status, body };
+  }
+
+  private async nextTurn(): Promise<number> {
+    const turn = ((await this.ctx.storage.get<number>("turn")) ?? 0) + 1;
+    await this.ctx.storage.put("turn", turn);
+    return turn;
   }
 
   private async renewToken(now: number): Promise<string> {

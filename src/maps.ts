@@ -2,7 +2,6 @@ export const MAX_IDS = 500;
 export const MAX_MD5S = 200;
 export const MAX_BODY = 64 * 1024;
 
-const SCAN = /^[A-Za-z0-9_-]{16,64}$/;
 const MD5 = /^[0-9a-f]{32}$/;
 const FINAL = new Set(["ranked", "approved", "loved"]);
 const STALE_STATUS_S = 7 * 86_400;
@@ -10,7 +9,6 @@ const STALE_MISSING_S = 30 * 86_400;
 const PARAMS = 100;
 
 export interface MapsRequest {
-  scan: string;
   ids: number[];
   md5s: string[];
 }
@@ -44,17 +42,51 @@ export function parseMapsRequest(text: string): MapsRequest | null {
   if (typeof data !== "object" || data === null) {
     return null;
   }
-  const { scan, ids, md5s } = data as Record<string, unknown>;
-  if (typeof scan !== "string" || !SCAN.test(scan)) {
-    return null;
-  }
+  const { ids, md5s } = data as Record<string, unknown>;
   if (!Array.isArray(ids) || ids.length > MAX_IDS || !ids.every((id) => Number.isInteger(id) && id > 0 && id < 2 ** 31)) {
     return null;
   }
   if (!Array.isArray(md5s) || md5s.length > MAX_MD5S || !md5s.every((md5) => typeof md5 === "string" && MD5.test(md5))) {
     return null;
   }
-  return { scan, ids: [...new Set(ids as number[])], md5s: [...new Set(md5s as string[])] };
+  return { ids: [...new Set(ids as number[])], md5s: [...new Set(md5s as string[])] };
+}
+
+export async function readLimited(request: Request, limit: number): Promise<string | null> {
+  if (Number(request.headers.get("content-length") ?? "0") > limit) {
+    return null;
+  }
+  if (!request.body) {
+    return "";
+  }
+  const reader = request.body.getReader();
+  const parts: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) {
+      break;
+    }
+    size += value.byteLength;
+    if (size > limit) {
+      await reader.cancel();
+      return null;
+    }
+    parts.push(value);
+  }
+  const all = new Uint8Array(size);
+  let at = 0;
+  for (const part of parts) {
+    all.set(part, at);
+    at += part.byteLength;
+  }
+  return new TextDecoder().decode(all);
+}
+
+export async function sourceOf(request: Request): Promise<string> {
+  const address = request.headers.get("cf-connecting-ip") ?? "local";
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`lost-scores:${address}`));
+  return [...new Uint8Array(digest).slice(0, 8)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 function chunks<T>(items: T[], size: number): T[][] {

@@ -1,0 +1,10 @@
+import type { OsuGate } from "./gate";
+
+export interface Env {
+  DB: D1Database;
+  GATE: DurableObjectNamespace<OsuGate>;
+  OSU_RATE_PER_MINUTE: string;
+  DAILY_CEILING: string;
+  OSU_CLIENT_ID: string;
+  OSU_CLIENT_SECRET: string;
+}

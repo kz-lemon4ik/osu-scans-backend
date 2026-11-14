@@ -1,0 +1,22 @@
+name = "lost-scores-api"
+main = "src/index.ts"
+compatibility_date = "2026-11-01"
+workers_dev = false
+
+[vars]
+OSU_RATE_PER_MINUTE = "40"
+DAILY_CEILING = "60000"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "lost-scores"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+
+[[durable_objects.bindings]]
+name = "GATE"
+class_name = "OsuGate"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["OsuGate"]

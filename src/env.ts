@@ -6,6 +6,7 @@ export interface Env {
   OSU_RATE_PER_MINUTE: string;
   DAILY_CEILING: string;
   ACCOUNT_CEILING: string;
+  INLINE_CALLS: string;
   OSU_CLIENT_ID: string;
   OSU_CLIENT_SECRET: string;
   SITE_URL: string;

@@ -13,6 +13,7 @@ export default defineConfig(async () => {
             OSU_CLIENT_ID: "1",
             OSU_CLIENT_SECRET: "test",
             ACCOUNT_CEILING: "10",
+            INLINE_CALLS: "5",
             SITE_URL: "https://site.test",
             OSU_REDIRECT_URI: "https://api.test/api/auth/callback",
           },

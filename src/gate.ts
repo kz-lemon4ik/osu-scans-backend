@@ -57,13 +57,13 @@ const DAY_FLUSH = 100;
 const MINUTE_MS = 60_000;
 const LOGINS_PER_MINUTE = 10;
 const PLAYER_CALLS_PER_MINUTE = 6;
-const INLINE_CALLS = 5;
 const MD5 = /^[0-9a-f]{32}$/;
 
-export function limits(env: Env): { rate: number; ceiling: number; accountCeiling: number } {
+export function limits(env: Env): { rate: number; ceiling: number; accountCeiling: number; inline: number } {
   const rate = Number(env.OSU_RATE_PER_MINUTE);
   const ceiling = Number(env.DAILY_CEILING);
   const accountCeiling = Number(env.ACCOUNT_CEILING);
+  const inline = Number(env.INLINE_CALLS);
   if (!Number.isInteger(rate) || rate <= PLAYER_HEADROOM || rate > 60) {
     throw new Error("OSU_RATE_PER_MINUTE must be a whole number from 6 to 60");
   }
@@ -73,7 +73,10 @@ export function limits(env: Env): { rate: number; ceiling: number; accountCeilin
   if (!Number.isInteger(accountCeiling) || accountCeiling < 1) {
     throw new Error("ACCOUNT_CEILING must be a whole number above 0");
   }
-  return { rate, ceiling, accountCeiling };
+  if (!Number.isInteger(inline) || inline < 0) {
+    throw new Error("INLINE_CALLS must be a whole number from 0");
+  }
+  return { rate, ceiling, accountCeiling, inline };
 }
 
 export function gateOf(env: Env): DurableObjectStub<OsuGate> {
@@ -116,7 +119,7 @@ export class OsuGate extends DurableObject<Env> {
   }
 
   async enqueue(source: string, ids: number[], md5s: string[]): Promise<EnqueueAnswer> {
-    const { rate, ceiling, accountCeiling } = limits(this.env);
+    const { rate, ceiling, accountCeiling, inline } = limits(this.env);
     const admitted = this.admit(source, ceiling, accountCeiling);
     await this.saveDay();
     if (!admitted) {
@@ -134,7 +137,7 @@ export class OsuGate extends DurableObject<Env> {
         this.turn += 1;
         this.turns.set(source, this.turn);
       }
-      if (this.alone(source) && this.callsFor(source, now) <= INLINE_CALLS) {
+      if (this.alone(source) && this.callsFor(source, now) <= inline) {
         let step: Step = { kind: "ran" };
         while (step.kind === "ran" && this.alone(source)) {
           step = await this.step(Date.now());

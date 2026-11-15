@@ -2,13 +2,19 @@ import { describe, expect, it } from "vitest";
 import { backoff, limits } from "../src/gate";
 import type { Env } from "../src/env";
 
-function env(rate: string | undefined, ceiling: string | undefined, account: string | undefined): Env {
-  return { OSU_RATE_PER_MINUTE: rate, DAILY_CEILING: ceiling, ACCOUNT_CEILING: account } as unknown as Env;
+function env(
+  rate: string | undefined,
+  ceiling: string | undefined,
+  account: string | undefined,
+  inline: string | undefined,
+): Env {
+  return { OSU_RATE_PER_MINUTE: rate, DAILY_CEILING: ceiling, ACCOUNT_CEILING: account, INLINE_CALLS: inline } as unknown as Env;
 }
 
 describe("limits", () => {
   it("reads the rate and the daily ceilings", () => {
-    expect(limits(env("60", "60000", "5000"))).toEqual({ rate: 60, ceiling: 60000, accountCeiling: 5000 });
+    expect(limits(env("60", "60000", "5000", "10"))).toEqual({ rate: 60, ceiling: 60000, accountCeiling: 5000, inline: 10 });
+    expect(limits(env("60", "60000", "5000", "0")).inline).toBe(0);
   });
 
   it("refuses to run without valid limits", () => {
@@ -23,7 +29,10 @@ describe("limits", () => {
       ["60", "60000", "0"],
       ["60", "60000", "1.5"],
     ]) {
-      expect(() => limits(env(rate, ceiling, account)), `${rate} ${ceiling} ${account}`).toThrow();
+      expect(() => limits(env(rate, ceiling, account, "10")), `${rate} ${ceiling} ${account}`).toThrow();
+    }
+    for (const inline of [undefined, "-1", "1.5", "x"]) {
+      expect(() => limits(env("60", "60000", "5000", inline)), `${inline}`).toThrow();
     }
   });
 });

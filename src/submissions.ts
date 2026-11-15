@@ -4,8 +4,16 @@ import { readLimited } from "./maps";
 
 const MAX_BODY = 2 * 1024 * 1024;
 const HOUR_S = 3600;
+const DAY_S = 86_400;
 const MAX_ROWS = 20_000;
 const ID_BYTES = 16;
+const OSU_START_S = 1_167_609_600;
+const MAX_ID = 4_294_967_295;
+const MAX_PP = 1_000_000;
+const MAX_TEXT = 512;
+const PP_SLACK = 0.001;
+const ROW_TEXTS = ["mods", "grade", "status", "artist", "title", "version", "creator"];
+const HIT_COUNTS = ["n100", "n50", "misses"];
 
 export interface Potential {
   current_pp: number;
@@ -40,64 +48,91 @@ export function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 }
 
-function whole(value: unknown): value is number {
-  return Number.isInteger(value) && (value as number) >= 0;
+function whole(value: unknown, max = Number.MAX_SAFE_INTEGER): value is number {
+  return Number.isInteger(value) && (value as number) >= 0 && (value as number) <= max;
 }
 
-function amount(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0;
+function amount(value: unknown, max = MAX_PP): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= max;
+}
+
+function dated(value: unknown, nowS: number): value is number {
+  return Number.isInteger(value) && (value as number) >= OSU_START_S && (value as number) <= nowS + DAY_S;
 }
 
 function label(value: unknown): value is string {
   return typeof value === "string" && value.length > 0 && value.length <= 32;
 }
 
+function objectOf(value: unknown): Record<string, unknown> | null {
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+}
+
+function optionalId(value: unknown): boolean {
+  return value === undefined || value === null || whole(value, MAX_ID);
+}
+
+function rowOk(value: unknown, nowS: number): boolean {
+  const row = objectOf(value);
+  const hits = objectOf(row?.hits);
+  return (
+    row !== null &&
+    hits !== null &&
+    amount(row.pp) &&
+    amount(row.accuracy, 100) &&
+    dated(row.unix_time, nowS) &&
+    optionalId(row.beatmap_id) &&
+    optionalId(row.beatmapset_id) &&
+    ROW_TEXTS.every((key) => typeof row[key] === "string" && (row[key] as string).length <= MAX_TEXT) &&
+    HIT_COUNTS.every((key) => whole(hits[key], MAX_ID))
+  );
+}
+
 function potentialOf(value: unknown): Potential | null | undefined {
   if (value === null || value === undefined) {
     return null;
   }
-  if (typeof value !== "object") {
+  const fields = objectOf(value);
+  if (!fields) {
     return undefined;
   }
-  const { current_pp, potential_pp, global_rank } = value as Record<string, unknown>;
-  if (!amount(current_pp) || !amount(potential_pp)) {
+  const { current_pp, potential_pp, global_rank } = fields;
+  if (!amount(current_pp) || !amount(potential_pp) || potential_pp < current_pp - PP_SLACK) {
     return undefined;
   }
-  if (global_rank !== null && global_rank !== undefined && !whole(global_rank)) {
+  if (global_rank !== null && global_rank !== undefined && !whole(global_rank, MAX_ID)) {
     return undefined;
   }
-  return value as Potential;
+  return fields as unknown as Potential;
 }
 
-function sentOf(text: string): Sent | null {
+function sentOf(text: string, nowS: number): Sent | null {
   let data: unknown;
   try {
     data = JSON.parse(text);
   } catch {
     return null;
   }
-  if (typeof data !== "object" || data === null) {
+  const { app, formula, scan } = objectOf(data) ?? {};
+  const fields = objectOf(scan);
+  if (!label(app) || !label(formula) || !fields) {
     return null;
   }
-  const { app, formula, scan } = data as Record<string, unknown>;
-  if (!label(app) || !label(formula) || typeof scan !== "object" || scan === null) {
-    return null;
-  }
-  const fields = scan as Record<string, unknown>;
   if (
     fields.version !== 1 ||
-    !whole(fields.made_at) ||
-    !whole(fields.player_id) ||
+    !dated(fields.made_at, nowS) ||
+    !whole(fields.player_id, MAX_ID) ||
     fields.player_id === 0 ||
     !Array.isArray(fields.lost) ||
     fields.lost.length > MAX_ROWS ||
-    !whole(fields.lost_total) ||
-    !whole(fields.lost_ranked) ||
+    !fields.lost.every((row) => rowOk(row, nowS)) ||
+    !whole(fields.lost_total, MAX_ROWS) ||
+    !whole(fields.lost_ranked, MAX_ROWS) ||
     potentialOf(fields.potential) === undefined
   ) {
     return null;
   }
-  return { app, formula, scan: scan as SavedScan };
+  return { app, formula, scan: fields as unknown as SavedScan };
 }
 
 export function keyOf(id: string): string {
@@ -113,7 +148,11 @@ export async function loadScan(env: Env, id: string): Promise<SavedScan | null> 
   if (!object) {
     return null;
   }
-  return JSON.parse(await new Response(object.body.pipeThrough(new DecompressionStream("gzip"))).text());
+  try {
+    return objectOf(JSON.parse(await new Response(object.body.pipeThrough(new DecompressionStream("gzip"))).text())) as SavedScan | null;
+  } catch {
+    return null;
+  }
 }
 
 async function sameScan(db: D1Database, osuId: number, hash: string): Promise<Answer | null> {
@@ -123,13 +162,22 @@ async function sameScan(db: D1Database, osuId: number, hash: string): Promise<An
     .first<Answer>();
 }
 
+async function waitOf(db: D1Database, osuId: number, nowS: number): Promise<number> {
+  const clock = await db.prepare("SELECT last_at FROM submission_clock WHERE osu_id = ?").bind(osuId).first<{ last_at: number }>();
+  return clock ? Math.max(0, HOUR_S - (nowS - clock.last_at)) : 0;
+}
+
+function tooSoon(wait: number): Response {
+  return json({ error: "one_per_hour", retry_after: Math.max(1, wait) }, 429);
+}
+
 export async function submit(request: Request, env: Env, nowS: number): Promise<Response> {
   const osuId = await accountOf(bearerOf(request), env.DB, nowS);
   if (osuId === null) {
     return json({ error: "login_required" }, 401);
   }
   const text = await readLimited(request, MAX_BODY);
-  const sent = text === null ? null : sentOf(text);
+  const sent = text === null ? null : sentOf(text, nowS);
   if (!sent) {
     return json({ error: "bad_request" }, 400);
   }
@@ -142,19 +190,24 @@ export async function submit(request: Request, env: Env, nowS: number): Promise<
   if (same) {
     return json(same);
   }
+  const wait = await waitOf(env.DB, osuId, nowS);
+  if (wait > 0) {
+    return tooSoon(wait);
+  }
   const id = randomToken(ID_BYTES);
   const potential = sent.scan.potential ?? null;
-  const inserted = await env.DB.prepare(
-    "INSERT INTO submissions (id, osu_id, created_at, made_at, visibility, status, current_pp, potential_pp, lost_pp, global_rank, lost_total, lost_ranked, app, formula, data_hash, size) SELECT ?, ?, ?, ?, 'private', 'unverified', ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM submissions WHERE osu_id = ? AND created_at > ?)",
-  )
-    .bind(
+  await env.SUBMISSIONS.put(keyOf(id), await gzip(scanText), { httpMetadata: { contentType: "application/gzip" } });
+  const inserted = await env.DB.batch([
+    env.DB.prepare(
+      "INSERT INTO submissions (id, osu_id, created_at, made_at, visibility, status, current_pp, potential_pp, lost_pp, global_rank, lost_total, lost_ranked, app, formula, data_hash, size) SELECT ?, ?, ?, ?, 'private', 'unverified', ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM submission_clock WHERE osu_id = ? AND last_at > ?)",
+    ).bind(
       id,
       osuId,
       nowS,
       sent.scan.made_at,
       potential?.current_pp ?? null,
       potential?.potential_pp ?? null,
-      potential ? potential.potential_pp - potential.current_pp : null,
+      potential ? Math.max(0, potential.potential_pp - potential.current_pp) : null,
       potential?.global_rank ?? null,
       sent.scan.lost_total,
       sent.scan.lost_ranked,
@@ -164,29 +217,23 @@ export async function submit(request: Request, env: Env, nowS: number): Promise<
       new TextEncoder().encode(scanText).byteLength,
       osuId,
       nowS - HOUR_S,
-    )
-    .run()
-    .catch((error: unknown) => {
+    ),
+    env.DB.prepare(
+      "INSERT INTO submission_clock (osu_id, last_at) SELECT ?, ? WHERE EXISTS (SELECT 1 FROM submissions WHERE id = ?) ON CONFLICT(osu_id) DO UPDATE SET last_at = excluded.last_at",
+    ).bind(osuId, nowS, id),
+  ])
+    .then(([row]) => row.meta.changes > 0)
+    .catch(async (error: unknown) => {
       if (String(error).includes("UNIQUE constraint failed")) {
-        return null;
+        return false;
       }
+      await env.SUBMISSIONS.delete(keyOf(id));
       throw error;
     });
-  if (!inserted?.meta.changes) {
+  if (!inserted) {
+    await env.SUBMISSIONS.delete(keyOf(id));
     const raced = await sameScan(env.DB, osuId, hash);
-    if (raced) {
-      return json(raced);
-    }
-    const last = await env.DB.prepare("SELECT MAX(created_at) AS at FROM submissions WHERE osu_id = ?")
-      .bind(osuId)
-      .first<{ at: number | null }>();
-    return json({ error: "one_per_hour", retry_after: Math.max(1, HOUR_S - (nowS - (last?.at ?? nowS))) }, 429);
-  }
-  try {
-    await env.SUBMISSIONS.put(keyOf(id), await gzip(scanText), { httpMetadata: { contentType: "application/gzip" } });
-  } catch (error) {
-    await env.DB.prepare("DELETE FROM submissions WHERE id = ?").bind(id).run();
-    throw error;
+    return raced ? json(raced) : tooSoon(await waitOf(env.DB, osuId, nowS));
   }
   return json({ id, visibility: "private", status: "unverified" }, 201);
 }
@@ -243,10 +290,13 @@ export async function removeOwn(request: Request, env: Env, nowS: number, id: st
   if (osuId === null) {
     return json({ error: "login_required" }, 401);
   }
-  const removed = await env.DB.prepare("DELETE FROM submissions WHERE id = ? AND osu_id = ? RETURNING id").bind(id, osuId).first();
-  if (!removed) {
+  const hidden = await env.DB.prepare("UPDATE submissions SET visibility = 'private' WHERE id = ? AND osu_id = ? RETURNING id")
+    .bind(id, osuId)
+    .first();
+  if (!hidden) {
     return json({ error: "not_found" }, 404);
   }
   await env.SUBMISSIONS.delete(keyOf(id));
+  await env.DB.prepare("DELETE FROM submissions WHERE id = ? AND osu_id = ?").bind(id, osuId).run();
   return new Response(null, { status: 204 });
 }

@@ -6,6 +6,7 @@ const TABLE_SIZE = 100;
 const PAGE = 50;
 const MAX_PAGE = 100;
 const SHOWN = "s.visibility = 'public' AND s.status IN ('unverified', 'verified')";
+const PAYING = new Set(["ranked", "approved"]);
 
 interface Row {
   id: string;
@@ -26,8 +27,26 @@ interface Page {
   limit: number;
 }
 
-function iso(unixS: number): string {
-  return new Date(unixS * 1000).toISOString();
+function iso(unixS: unknown): string | null {
+  const date = typeof unixS === "number" ? new Date(unixS * 1000) : null;
+  return date && Number.isFinite(date.getTime()) ? date.toISOString() : null;
+}
+
+function textOr(value: unknown): string | null {
+  return typeof value === "string" ? value : null;
+}
+
+function numberOr(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function rowOf(value: unknown): Record<string, unknown> | null {
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+}
+
+function paying(scan: SavedScan): Record<string, unknown>[] {
+  const rows = Array.isArray(scan.lost) ? scan.lost.map(rowOf) : [];
+  return rows.filter((row): row is Record<string, unknown> => row !== null && PAYING.has(String(row.status)));
 }
 
 export function pageOf(url: URL): Page {
@@ -60,26 +79,27 @@ export async function table(env: Env): Promise<Response> {
 }
 
 function lostScore(row: Record<string, unknown>): Record<string, unknown> {
-  const hits = (typeof row.hits === "object" && row.hits !== null ? row.hits : {}) as Record<string, unknown>;
+  const hits = rowOf(row.hits) ?? {};
   return {
-    pp: row.pp,
-    beatmap_id: row.beatmap_id,
-    beatmapset_id: row.beatmapset_id,
-    artist: row.artist,
-    title: row.title,
-    creator: row.creator,
-    version: row.version,
+    pp: numberOr(row.pp),
+    beatmap_id: numberOr(row.beatmap_id),
+    beatmapset_id: numberOr(row.beatmapset_id),
+    artist: textOr(row.artist),
+    title: textOr(row.title),
+    creator: textOr(row.creator),
+    version: textOr(row.version),
     mods: typeof row.mods === "string" ? (row.mods.match(/.{2}/g) ?? []) : [],
-    accuracy: row.accuracy,
-    count100: hits.n100,
-    count50: hits.n50,
-    countMiss: hits.misses,
-    rank: row.grade,
-    score_time: typeof row.unix_time === "number" ? iso(row.unix_time) : null,
+    accuracy: numberOr(row.accuracy),
+    count100: numberOr(hits.n100),
+    count50: numberOr(hits.n50),
+    countMiss: numberOr(hits.misses),
+    rank: textOr(row.grade),
+    score_time: iso(row.unix_time),
   };
 }
 
 function detail(row: Row, scan: SavedScan, page: Page): Record<string, unknown> {
+  const shownRows = paying(scan);
   return {
     metadata: { analysis_timestamp: iso(row.made_at), user_identifier: row.username },
     summary_stats: {
@@ -89,8 +109,8 @@ function detail(row: Row, scan: SavedScan, page: Page): Record<string, unknown> 
       delta_pp: row.lost_pp,
       current_global_rank: row.global_rank ?? 0,
     },
-    lost_scores: scan.lost.slice(page.offset, page.offset + page.limit).map(lostScore),
-    total_count: scan.lost.length,
+    lost_scores: shownRows.slice(page.offset, page.offset + page.limit).map(lostScore),
+    total_count: shownRows.length,
     verified: row.status === "verified",
   };
 }

@@ -1,7 +1,9 @@
 import { SELF, env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { createSession } from "../src/auth";
-import { bearer, scanOf } from "./helpers";
+import type { Env } from "../src/env";
+import { removeOwn, submit as handle } from "../src/submissions";
+import { bearer, lostRow, scanOf } from "./helpers";
 
 const nowS = () => Math.floor(Date.now() / 1000);
 
@@ -78,7 +80,7 @@ describe("submissions", () => {
   it("takes one new scan an hour per account", async () => {
     const headers = await bearer(7);
     expect((await submit(headers, sent(scanOf(7)))).status).toBe(201);
-    const second = await submit(headers, sent(scanOf(7, { made_at: 1_800_000_100 })));
+    const second = await submit(headers, sent(scanOf(7, { made_at: 1_790_000_100 })));
     expect(second.status).toBe(429);
     const body = await second.json<{ error: string; retry_after: number }>();
     expect(body.error).toBe("one_per_hour");
@@ -87,13 +89,14 @@ describe("submissions", () => {
     expect((await submit(await bearer(8), sent(scanOf(8)))).status).toBe(201);
     expect((await submit(headers, sent(scanOf(7)))).status).toBe(200);
     await env.DB.prepare("UPDATE submissions SET created_at = created_at - 3601 WHERE osu_id = 7").run();
-    expect((await submit(headers, sent(scanOf(7, { made_at: 1_800_000_100 })))).status).toBe(201);
+    await env.DB.prepare("UPDATE submission_clock SET last_at = last_at - 3601 WHERE osu_id = 7").run();
+    expect((await submit(headers, sent(scanOf(7, { made_at: 1_790_000_100 })))).status).toBe(201);
   });
 
   it("lets only one of several scans sent at once through", async () => {
     const headers = await bearer(7);
     const answers = await Promise.all(
-      [1_800_000_000, 1_800_000_100, 1_800_000_200].map((made) => submit(headers, sent(scanOf(7, { made_at: made })))),
+      [1_790_000_000, 1_790_000_100, 1_790_000_200].map((made) => submit(headers, sent(scanOf(7, { made_at: made })))),
     );
     expect(answers.map((answer) => answer.status).sort()).toEqual([201, 429, 429]);
     expect(await rows()).toBe(1);
@@ -204,7 +207,8 @@ describe("owner actions", () => {
     const owner = await bearer(7);
     const older = await created(owner, scanOf(7));
     await env.DB.prepare("UPDATE submissions SET created_at = created_at - 7200").run();
-    const newer = await created(owner, scanOf(7, { made_at: 1_800_000_100, potential: null }));
+    await env.DB.prepare("UPDATE submission_clock SET last_at = last_at - 7200").run();
+    const newer = await created(owner, scanOf(7, { made_at: 1_790_000_100, potential: null }));
     await act(owner, older, "publish");
     const response = await SELF.fetch("https://api.test/api/v1/submissions", { headers: owner });
     expect(response.status).toBe(200);
@@ -212,7 +216,7 @@ describe("owner actions", () => {
     expect(list.map((item) => item.id)).toEqual([newer, older]);
     expect(list[1]).toEqual({
       id: older,
-      made_at: 1_800_000_000,
+      made_at: 1_790_000_000,
       created_at: expect.any(Number),
       visibility: "public",
       status: "unverified",
@@ -225,5 +229,101 @@ describe("owner actions", () => {
     expect(list[0]).toMatchObject({ visibility: "private", lost_pp: null });
     expect(await (await SELF.fetch("https://api.test/api/v1/submissions", { headers: await bearer(8) })).json()).toEqual([]);
     expect((await SELF.fetch("https://api.test/api/v1/submissions")).status).toBe(401);
+  });
+});
+
+function bucketWith(changes: Partial<Record<"put" | "delete", (...args: never[]) => Promise<unknown>>>): R2Bucket {
+  return {
+    put: (...args: Parameters<R2Bucket["put"]>) => env.SUBMISSIONS.put(...args),
+    get: (...args: Parameters<R2Bucket["get"]>) => env.SUBMISSIONS.get(...args),
+    delete: (...args: Parameters<R2Bucket["delete"]>) => env.SUBMISSIONS.delete(...args),
+    list: (...args: Parameters<R2Bucket["list"]>) => env.SUBMISSIONS.list(...args),
+    ...changes,
+  } as unknown as R2Bucket;
+}
+
+describe("submission safety", () => {
+  it("rejects scans with broken rows or numbers", async () => {
+    const headers = await bearer(7);
+    const row = lostRow(1);
+    const broken: Record<string, unknown>[] = [
+      { made_at: 9_000_000_000_000 },
+      { made_at: nowS() + 2 * 86_400 },
+      { made_at: 1_000_000_000 },
+      { player_id: 2 ** 40 },
+      { lost: [null] },
+      { lost: ["row"] },
+      { lost: [{ ...row, unix_time: 1e14 }] },
+      { lost: [{ ...row, hits: null }] },
+      { lost: [{ ...row, title: 5 }] },
+      { lost: [{ ...row, pp: -1 }] },
+      { lost: [{ ...row, beatmap_id: 1.5 }] },
+      { lost_total: 1e300 },
+      { lost_ranked: 1e300 },
+      { potential: { current_pp: 1000, potential_pp: 1054.5, global_rank: 1e19 } },
+      { potential: { current_pp: 1000, potential_pp: 900, global_rank: 1 } },
+      { potential: { current_pp: 1e300, potential_pp: 1e300, global_rank: 1 } },
+    ];
+    for (const overrides of broken) {
+      const response = await submit(headers, sent(scanOf(7, overrides)));
+      expect(response.status, JSON.stringify(overrides)).toBe(400);
+    }
+    expect(await rows()).toBe(0);
+    expect(await stored()).toBe(0);
+  });
+
+  it("keeps no row for a scan that is not stored yet", async () => {
+    let release = () => {};
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const bucket = bucketWith({
+      put: async (...args: never[]) => {
+        await released;
+        return env.SUBMISSIONS.put(...(args as unknown as Parameters<R2Bucket["put"]>));
+      },
+    });
+    const request = new Request("https://api.test/api/v1/submissions", {
+      method: "POST",
+      headers: await bearer(7),
+      body: JSON.stringify(sent(scanOf(7))),
+    });
+    const pending = handle(request, { ...env, SUBMISSIONS: bucket } as Env, nowS());
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(await rows()).toBe(0);
+    release();
+    expect((await pending).status).toBe(201);
+    expect(await rows()).toBe(1);
+    expect(await stored()).toBe(1);
+  });
+
+  it("a delete that cannot remove the stored scan keeps the submission, private", async () => {
+    const owner = await bearer(7);
+    const id = await created(owner, scanOf(7));
+    expect((await act(owner, id, "publish")).status).toBe(200);
+    const bucket = bucketWith({
+      delete: async () => {
+        throw new Error("storage down");
+      },
+    });
+    const request = new Request(`https://api.test/api/v1/submissions/${id}`, { method: "DELETE", headers: owner });
+    await expect(removeOwn(request, { ...env, SUBMISSIONS: bucket } as Env, nowS(), id)).rejects.toThrow("storage down");
+    expect(await rows()).toBe(1);
+    expect(await stored()).toBe(1);
+    const row = await env.DB.prepare("SELECT visibility FROM submissions WHERE id = ?").bind(id).first<{ visibility: string }>();
+    expect(row?.visibility).toBe("private");
+    expect((await remove(owner, id)).status).toBe(204);
+    expect(await rows()).toBe(0);
+    expect(await stored()).toBe(0);
+  });
+
+  it("deleting does not make room for another new scan within the hour", async () => {
+    const headers = await bearer(7);
+    const id = await created(headers, scanOf(7));
+    expect((await submit(headers, sent(scanOf(7, { made_at: 1_790_000_100 })))).status).toBe(429);
+    expect((await remove(headers, id)).status).toBe(204);
+    const again = await submit(headers, sent(scanOf(7, { made_at: 1_790_000_100 })));
+    expect(again.status).toBe(429);
+    expect((await again.json<{ retry_after: number }>()).retry_after).toBeGreaterThan(3500);
   });
 });

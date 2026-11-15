@@ -81,7 +81,7 @@ export function lostRow(id: number) {
 export function scanOf(osuId: number, overrides: Record<string, unknown> = {}) {
   return {
     version: 1,
-    made_at: 1_800_000_000,
+    made_at: 1_790_000_000,
     player_id: osuId,
     player_name: "Synthetic",
     include_all: false,

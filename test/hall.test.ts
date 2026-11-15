@@ -16,6 +16,7 @@ async function account(osuId: number, username: string, previous: string[] = [])
 
 async function scanFor(osuId: number, scan: Record<string, unknown>, options: Options = {}): Promise<string> {
   await env.DB.prepare("UPDATE submissions SET created_at = created_at - 3601 WHERE osu_id = ?").bind(osuId).run();
+  await env.DB.prepare("UPDATE submission_clock SET last_at = last_at - 3601 WHERE osu_id = ?").bind(osuId).run();
   const headers = await bearer(osuId);
   const response = await SELF.fetch("https://api.test/api/v1/submissions", {
     method: "POST",
@@ -33,7 +34,7 @@ async function scanFor(osuId: number, scan: Record<string, unknown>, options: Op
   return id;
 }
 
-function gain(osuId: number, current: number, potential: number, made = 1_800_000_000): Record<string, unknown> {
+function gain(osuId: number, current: number, potential: number, made = 1_790_000_000): Record<string, unknown> {
   return scanOf(osuId, {
     made_at: made,
     potential: { current_pp: current, potential_pp: potential, global_rank: 100 + osuId },
@@ -54,7 +55,7 @@ describe("hall of fame", () => {
     await account(4, "Delta");
     await account(5, "Echo");
     const alphaOld = await scanFor(1, gain(1, 1000, 1080));
-    const alphaNew = await scanFor(1, gain(1, 1000, 1100, 1_800_000_100));
+    const alphaNew = await scanFor(1, gain(1, 1000, 1100, 1_790_000_100));
     await scanFor(2, gain(2, 2000, 2050), { status: "verified" });
     await scanFor(3, gain(3, 3000, 3500), { status: "hidden" });
     await scanFor(4, gain(4, 4000, 4500), { publish: false });
@@ -63,7 +64,7 @@ describe("hall of fame", () => {
       {
         username: "Alpha",
         user_id: 1,
-        scan_date: new Date(1_800_000_100 * 1000).toISOString(),
+        scan_date: new Date(1_790_000_100 * 1000).toISOString(),
         lost_scores_count: 2,
         total_pp_gain: 100,
         current_pp: 1000,
@@ -73,7 +74,7 @@ describe("hall of fame", () => {
       {
         username: "Beta",
         user_id: 2,
-        scan_date: new Date(1_800_000_000 * 1000).toISOString(),
+        scan_date: new Date(1_790_000_000 * 1000).toISOString(),
         lost_scores_count: 2,
         total_pp_gain: 50,
         current_pp: 2000,
@@ -97,7 +98,7 @@ describe("hall of fame", () => {
     const response = await SELF.fetch("https://api.test/api/submissions/synthetic?offset=1&limit=1");
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({
-      metadata: { analysis_timestamp: new Date(1_800_000_000 * 1000).toISOString(), user_identifier: "Synthetic" },
+      metadata: { analysis_timestamp: new Date(1_790_000_000 * 1000).toISOString(), user_identifier: "Synthetic" },
       summary_stats: {
         lost_scores_found: 3,
         current_pp: 1000,
@@ -170,5 +171,46 @@ describe("hall of fame", () => {
     await env.DB.prepare("UPDATE submissions SET status = 'hidden' WHERE id = ?").bind(id).run();
     expect((await open()).status).toBe(404);
     expect((await open({ cookie })).status).toBe(200);
+  });
+});
+
+async function gzip(text: string): Promise<ArrayBuffer> {
+  return new Response(new Blob([text]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer();
+}
+
+describe("odd stored data", () => {
+  it("never fails the table or the player page", async () => {
+    await account(7, "Synthetic");
+    const id = await scanFor(7, scanOf(7));
+    await env.DB.prepare("UPDATE submissions SET made_at = 9000000000000 WHERE id = ?").bind(id).run();
+    const odd = { ...scanOf(7), lost: [null, "row", { ...lostRow(1), unix_time: 1e14 }, lostRow(2)] };
+    await env.SUBMISSIONS.put(`submissions/${id}.json.gz`, await gzip(JSON.stringify(odd)));
+    expect((await table())[0]).toMatchObject({ user_id: 7, scan_date: null });
+    const response = await SELF.fetch("https://api.test/api/submissions/Synthetic");
+    expect(response.status).toBe(200);
+    const page = await response.json<{
+      metadata: { analysis_timestamp: unknown };
+      lost_scores: { score_time: unknown }[];
+      total_count: number;
+    }>();
+    expect(page.metadata.analysis_timestamp).toBeNull();
+    expect(page.lost_scores.map((score) => score.score_time)).toEqual([null, new Date(1_700_000_002 * 1000).toISOString()]);
+    expect(page.total_count).toBe(2);
+  });
+
+  it("a player page lists only the lost plays that give pp", async () => {
+    await account(7, "Synthetic");
+    await scanFor(
+      7,
+      scanOf(7, {
+        lost: [lostRow(1), { ...lostRow(2), status: "loved" }, { ...lostRow(3), status: "approved" }],
+        lost_total: 3,
+        lost_ranked: 2,
+      }),
+    );
+    const response = await SELF.fetch("https://api.test/api/submissions/Synthetic");
+    const page = await response.json<{ lost_scores: { beatmap_id: number }[]; total_count: number }>();
+    expect(page.lost_scores.map((score) => score.beatmap_id)).toEqual([1, 3]);
+    expect(page.total_count).toBe(2);
   });
 });

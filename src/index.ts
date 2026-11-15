@@ -3,6 +3,7 @@ import { type GateAnswer, gateOf } from "./gate";
 import { accountOf, bearerOf } from "./auth";
 import { MAX_BODY, lookUp, mapsBody, parseMapsRequest, readLimited } from "./maps";
 import { callback, logout, preflight, redeem, startAppLogin, startLogin, whoAmI } from "./login";
+import { submit } from "./submissions";
 
 export { OsuGate } from "./gate";
 
@@ -121,6 +122,9 @@ export default {
     }
     if (url.pathname === "/api/v1/auth/token") {
       return request.method === "POST" ? redeem(request, env, nowS) : json({ error: "method_not_allowed" }, 405, { allow: "POST" });
+    }
+    if (url.pathname === "/api/v1/submissions") {
+      return request.method === "POST" ? submit(request, env, nowS) : json({ error: "method_not_allowed" }, 405, { allow: "POST" });
     }
     if (url.pathname === "/api/user/me") {
       if (request.method === "OPTIONS") {

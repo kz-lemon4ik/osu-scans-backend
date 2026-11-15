@@ -12,8 +12,8 @@ export function settings(env: Env): { site: string; redirect: string } {
   return { site: env.SITE_URL.replace(/\/+$/, ""), redirect: env.OSU_REDIRECT_URI };
 }
 
-export function randomToken(): string {
-  const bytes = crypto.getRandomValues(new Uint8Array(32));
+export function randomToken(size = 32): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(size));
   return btoa(String.fromCharCode(...bytes))
     .replace(/\+/g, "-")
     .replace(/\//g, "_")

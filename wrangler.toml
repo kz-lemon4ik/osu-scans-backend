@@ -11,6 +11,10 @@ INLINE_CALLS = "10"
 SITE_URL = "https://lost.lemon4ik.kz"
 OSU_REDIRECT_URI = "https://lost.lemon4ik.kz/api/auth/callback"
 
+[[r2_buckets]]
+binding = "SUBMISSIONS"
+bucket_name = "lost-scores-submissions"
+
 [[d1_databases]]
 binding = "DB"
 database_name = "lost-scores"

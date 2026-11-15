@@ -52,3 +52,53 @@ export const user = { id: 7, username: "Synthetic", statistics: { pp: 1234.5 } }
 export async function bearer(osuId: number): Promise<Record<string, string>> {
   return { authorization: `Bearer ${await createSession(env.DB, osuId, "app", Math.floor(Date.now() / 1000))}` };
 }
+
+export function lostRow(id: number) {
+  return {
+    pp: 200 + id,
+    kept_pp: 150,
+    score: 900_000,
+    kept_score: 950_000,
+    mods: "HDDT",
+    unix_time: 1_700_000_000 + id,
+    played: "2023-11-14",
+    status: "ranked",
+    beatmap_md5: id.toString(16).padStart(32, "0"),
+    beatmap_id: id,
+    beatmapset_id: id * 10,
+    artist: "Artist",
+    title: `Title ${id}`,
+    version: "Insane",
+    file: "map.osu",
+    creator: "Mapper",
+    hits: { n300: 500, n100: 10, n50: 1, misses: 2 },
+    accuracy: 98.5,
+    grade: "A",
+    max_combo: 700,
+  };
+}
+
+export function scanOf(osuId: number, overrides: Record<string, unknown> = {}) {
+  return {
+    version: 1,
+    made_at: 1_800_000_000,
+    player_id: osuId,
+    player_name: "Synthetic",
+    include_all: false,
+    check_missing: false,
+    lost: [lostRow(1), lostRow(2)],
+    lost_total: 2,
+    lost_ranked: 2,
+    potential: {
+      current_pp: 1000,
+      potential_pp: 1054.5,
+      current_accuracy: 98.1,
+      potential_accuracy: 98,
+      global_rank: 12345,
+      lost_in_top: 2,
+      rows: [],
+      online: [],
+    },
+    ...overrides,
+  };
+}

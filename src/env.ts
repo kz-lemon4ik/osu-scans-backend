@@ -3,6 +3,7 @@ import type { OsuGate } from "./gate";
 export interface Env {
   DB: D1Database;
   GATE: DurableObjectNamespace<OsuGate>;
+  SUBMISSIONS: R2Bucket;
   OSU_RATE_PER_MINUTE: string;
   DAILY_CEILING: string;
   ACCOUNT_CEILING: string;

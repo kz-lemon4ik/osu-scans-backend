@@ -1,4 +1,4 @@
-import { SELF, env } from "cloudflare:test";
+import { SELF, abortAllDurableObjects, env } from "cloudflare:test";
 import { afterEach, describe, expect, it } from "vitest";
 import { createSession } from "../src/auth";
 import { bearer, fakeOsu, user } from "./helpers";
@@ -54,5 +54,15 @@ describe("accounts", () => {
     expect(await over.json()).toEqual({ error: "busy_today" });
     expect((await maps(heavy)).status).toBe(503);
     expect((await player(await bearer(2))).status).toBe(200);
+  });
+
+  it("keeps an account's daily count when the gate restarts", async () => {
+    osu = fakeOsu(() => Response.json(user));
+    const heavy = await bearer(1);
+    for (let i = 0; i < Number(env.ACCOUNT_CEILING); i++) {
+      expect((await player(heavy)).status).toBe(200);
+    }
+    await abortAllDurableObjects();
+    expect((await player(heavy)).status).toBe(503);
   });
 });

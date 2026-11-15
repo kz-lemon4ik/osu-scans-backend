@@ -84,7 +84,6 @@ export class OsuGate extends DurableObject<Env> {
   private calls: number[] = [];
   private day: Day = { date: "", count: 0 };
   private unsaved = 0;
-  private usedToday = new Map<string, number>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -93,6 +92,7 @@ export class OsuGate extends DurableObject<Env> {
         "CREATE TABLE IF NOT EXISTS cache (path TEXT PRIMARY KEY, status INTEGER NOT NULL, body TEXT NOT NULL, at INTEGER NOT NULL)",
       );
       ctx.storage.sql.exec("CREATE INDEX IF NOT EXISTS cache_at ON cache (at)");
+      ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS usage (source TEXT PRIMARY KEY, count INTEGER NOT NULL)");
       this.calls = (await ctx.storage.get<number[]>("calls")) ?? [];
       this.day = (await ctx.storage.get<Day>("day")) ?? { date: "", count: 0 };
     });
@@ -465,15 +465,19 @@ export class OsuGate extends DurableObject<Env> {
     if (this.day.date !== date) {
       this.day = { date, count: 0 };
       this.unsaved = DAY_FLUSH;
-      this.usedToday.clear();
+      this.ctx.storage.sql.exec("DELETE FROM usage");
     }
-    const used = this.usedToday.get(source) ?? 0;
+    const used =
+      this.ctx.storage.sql.exec<{ count: number }>("SELECT count FROM usage WHERE source = ?", source).toArray()[0]?.count ?? 0;
     if (this.day.count >= ceiling || used >= accountCeiling) {
       return false;
     }
+    this.ctx.storage.sql.exec(
+      "INSERT INTO usage (source, count) VALUES (?, 1) ON CONFLICT(source) DO UPDATE SET count = count + 1",
+      source,
+    );
     this.day.count += 1;
     this.unsaved += 1;
-    this.usedToday.set(source, used + 1);
     return true;
   }
 

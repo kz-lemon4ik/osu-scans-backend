@@ -87,15 +87,34 @@ describe("maps", () => {
     expect(osu.calls).toHaveLength(0);
   });
 
-  it("fetches unknown ids in batches of 50", async () => {
+  it("answers a few new maps in the same request when nobody else waits", async () => {
     osu = osuKnowing(() => true);
-    const first = await ask(1, range(1, 120));
-    expect((first.body.pending_ids as number[]).length).toBe(120);
-    expect(first.body.retry_after).toBeGreaterThanOrEqual(2);
-    while (await runDurableObjectAlarm(gate())) {}
+    const first = await ask(1, range(1, 120), [md5Of(500)]);
+    expect(idsOf(first.body)).toEqual([...range(1, 120), 500]);
+    expect(first.body.pending_ids).toEqual([]);
+    expect(first.body.pending_md5s).toEqual([]);
+    expect(first.body.retry_after).toBeNull();
     expect(batchSizes()).toEqual([50, 50, 20]);
-    const again = await ask(1, range(1, 120));
-    expect(idsOf(again.body)).toEqual(range(1, 120));
+  });
+
+  it("leaves a small request to the queue when another scan is waiting", async () => {
+    osu = osuKnowing(() => true);
+    await ask(1, range(1, 300));
+    const small = await ask(2, [1001]);
+    expect(small.body.pending_ids).toEqual([1001]);
+    expect(osu.apiCalls()).toHaveLength(0);
+  });
+
+  it("queues a big request in batches of 50", async () => {
+    osu = osuKnowing(() => true);
+    const first = await ask(1, range(1, 320));
+    expect((first.body.pending_ids as number[]).length).toBe(320);
+    expect(first.body.retry_after).toBeGreaterThanOrEqual(2);
+    expect(batchSizes()).toEqual([]);
+    while (await runDurableObjectAlarm(gate())) {}
+    expect(batchSizes()).toEqual([50, 50, 50, 50, 50, 50, 20]);
+    const again = await ask(1, range(1, 320));
+    expect(idsOf(again.body)).toEqual(range(1, 320));
     expect(again.body.pending_ids).toEqual([]);
   });
 
@@ -123,12 +142,12 @@ describe("maps", () => {
 
   it("gives a written map to the second scan before the first one ends", async () => {
     osu = osuKnowing(() => true);
-    await ask(1, range(1, 200));
+    await ask(1, range(1, 400));
     await runDurableObjectAlarm(gate());
     const other = await ask(2, [3]);
     expect(idsOf(other.body)).toEqual([3]);
-    const first = await ask(1, range(1, 200));
-    expect((first.body.pending_ids as number[]).length).toBe(150);
+    const first = await ask(1, range(1, 400));
+    expect((first.body.pending_ids as number[]).length).toBe(350);
   });
 
   it("does not let a big scan starve a small one", async () => {
@@ -171,8 +190,9 @@ describe("maps", () => {
     await seed(12, "ranked", now() - 800 * DAY);
     await seed(13, "graveyard", now() - 2 * DAY);
     const { body } = await ask(1, [11, 12, 13]);
-    expect(idsOf(body)).toEqual([12, 13]);
-    expect(body.pending_ids).toEqual([11]);
+    expect(idsOf(body)).toEqual([11, 12, 13]);
+    expect(body.pending_ids).toEqual([]);
+    expect(osu.apiCalls().flatMap((call) => call.url.searchParams.getAll("ids[]"))).toEqual(["11"]);
   });
 
   it("keeps maps queued and tells the app to wait out the backoff when osu! fails", async () => {
@@ -188,13 +208,13 @@ describe("maps", () => {
 
   it("rebuilds the queue from the next poll after a restart", async () => {
     osu = osuKnowing(() => true);
-    await ask(1, [41, 42]);
+    await ask(1, range(41, 340));
     await abortAllDurableObjects();
     await runDurableObjectAlarm(gate());
     expect(batchSizes()).toEqual([]);
-    await ask(1, [41, 42]);
+    await ask(1, range(41, 340));
     while (await runDurableObjectAlarm(gate())) {}
-    expect(batchSizes()).toEqual([2]);
+    expect(batchSizes()).toEqual([50, 50, 50, 50, 50, 50]);
   });
 
   it("keeps the queue out of storage", async () => {
@@ -214,7 +234,7 @@ describe("maps", () => {
 
   it("gives a scan its own turns for maps another scan queued first", async () => {
     osu = osuKnowing(() => true);
-    await ask(1, range(1, 150));
+    await ask(1, range(1, 300));
     await ask(2, range(101, 150));
     await runDurableObjectAlarm(gate());
     await runDurableObjectAlarm(gate());
@@ -259,8 +279,9 @@ describe("maps", () => {
     expect(status).toBe(200);
     expect(body.missing_ids).toEqual([3_000_000_000]);
     expect(body.missing_md5s).toEqual(["not-an-md5"]);
-    expect(body.pending_ids).toEqual([72]);
-    expect(body.pending_md5s).toEqual([md5Of(71)]);
+    expect(idsOf(body)).toEqual([71, 72]);
+    expect(body.pending_ids).toEqual([]);
+    expect(body.pending_md5s).toEqual([]);
   });
 
   it("purges old player answers in the alarm too", async () => {
@@ -313,13 +334,13 @@ describe("maps", () => {
 
   it("treats two scans of one account as one turn", async () => {
     osu = osuKnowing(() => true);
-    await ask(1, range(1, 50));
-    await ask(1, range(51, 100));
-    await ask(2, range(101, 110));
+    await ask(1, range(1, 300));
+    await ask(1, range(301, 600));
+    await ask(2, range(1001, 1010));
     await runDurableObjectAlarm(gate());
     await runDurableObjectAlarm(gate());
-    const other = await ask(2, range(101, 110));
-    expect(idsOf(other.body)).toEqual(range(101, 110));
+    const other = await ask(2, range(1001, 1010));
+    expect(idsOf(other.body)).toEqual(range(1001, 1010));
   });
 
   it("lets one account queue at most 2000 maps", async () => {
@@ -358,7 +379,7 @@ describe("maps", () => {
   it("starts on new maps at once even when a cache purge is due later", async () => {
     osu = osuKnowing(() => true);
     await SELF.fetch("https://api.test/v1/osu/users/7/osu?key=id", { headers: await bearer(1) });
-    await ask(1, [1]);
+    await ask(1, range(1, 300));
     const alarm = await runInDurableObject(gate(), async (_: OsuGate, state) => state.storage.getAlarm());
     expect(alarm).not.toBeNull();
     expect(alarm ?? Infinity).toBeLessThanOrEqual(Date.now() + 1000);
@@ -366,9 +387,9 @@ describe("maps", () => {
 
   it("counts the queue in the status", async () => {
     osu = osuKnowing(() => true);
-    await ask(1, range(1, 60));
-    await ask(2, [100]);
+    await ask(1, range(1, 300));
+    await ask(2, [1000]);
     const status = await (await SELF.fetch("https://api.test/v1/status")).json();
-    expect(status).toEqual({ queue: { maps: 61, scans: 2 }, rate_per_minute: 60 });
+    expect(status).toEqual({ queue: { maps: 301, scans: 2 }, rate_per_minute: 60 });
   });
 });

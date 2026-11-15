@@ -35,6 +35,8 @@ interface Batch {
   byId: boolean;
 }
 
+type Step = { kind: "ran" } | { kind: "later"; at: number } | { kind: "empty" };
+
 interface BeatmapJson {
   id: number;
   checksum: string | null;
@@ -55,6 +57,7 @@ const DAY_FLUSH = 100;
 const MINUTE_MS = 60_000;
 const LOGINS_PER_MINUTE = 10;
 const PLAYER_CALLS_PER_MINUTE = 6;
+const INLINE_CALLS = 5;
 const MD5 = /^[0-9a-f]{32}$/;
 
 export function limits(env: Env): { rate: number; ceiling: number; accountCeiling: number } {
@@ -92,6 +95,7 @@ export class OsuGate extends DurableObject<Env> {
   private day: Day = { date: "", count: 0 };
   private unsaved = 0;
   private logins: number[] = [];
+  private running = false;
   private playerCalls = new Map<string, number[]>();
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -130,12 +134,21 @@ export class OsuGate extends DurableObject<Env> {
         this.turn += 1;
         this.turns.set(source, this.turn);
       }
-      const alarm = await this.ctx.storage.getAlarm();
-      if (alarm === null || alarm > now) {
-        await this.ctx.storage.setAlarm(now);
+      if (this.alone(source) && this.callsFor(source, now) <= INLINE_CALLS) {
+        let step: Step = { kind: "ran" };
+        while (step.kind === "ran" && this.alone(source)) {
+          step = await this.step(Date.now());
+        }
+      }
+      if (this.items.size > 0) {
+        const at = Date.now();
+        const alarm = await this.ctx.storage.getAlarm();
+        if (alarm === null || alarm > at) {
+          await this.ctx.storage.setAlarm(at);
+        }
       }
     }
-    return { kind: "queued", retryAfter: this.retryAfter(source, now, rate) };
+    return { kind: "queued", retryAfter: this.retryAfter(source, Date.now(), rate) };
   }
 
   async login(): Promise<boolean> {
@@ -150,29 +163,66 @@ export class OsuGate extends DurableObject<Env> {
   }
 
   async alarm(): Promise<void> {
-    const { rate } = limits(this.env);
     const now = Date.now();
     this.purgeCache(now);
     this.forget(now);
-    if (this.items.size === 0) {
+    const step = await this.step(now);
+    if (step.kind === "empty") {
       await this.scheduleCachePurge();
-      return;
+    } else {
+      await this.ctx.storage.setAlarm(step.kind === "later" ? step.at : now + NEXT_RUN_MS);
+    }
+  }
+
+  private alone(source: string): boolean {
+    return this.bySource.size === 1 && this.bySource.has(source);
+  }
+
+  private callsFor(source: string, now: number): number {
+    let ids = 0;
+    let md5s = 0;
+    for (const key of this.bySource.get(source) ?? []) {
+      const item = this.items.get(key);
+      if (item && item.nextAt <= now) {
+        if (item.kind === "id") {
+          ids += 1;
+        } else {
+          md5s += 1;
+        }
+      }
+    }
+    return Math.ceil(ids / BATCH) + md5s;
+  }
+
+  private async step(now: number): Promise<Step> {
+    if (this.items.size === 0) {
+      return { kind: "empty" };
+    }
+    if (this.running) {
+      return { kind: "later", at: now + NEXT_RUN_MS };
     }
     if (this.pausedUntil > now) {
-      await this.ctx.storage.setAlarm(this.pausedUntil);
-      return;
+      return { kind: "later", at: this.pausedUntil };
     }
     const batch = this.nextBatch(now);
     if ("readyAt" in batch) {
-      await this.ctx.storage.setAlarm(Math.max(batch.readyAt, now + NEXT_RUN_MS));
-      return;
+      return { kind: "later", at: Math.max(batch.readyAt, now + NEXT_RUN_MS) };
     }
+    this.running = true;
+    try {
+      return await this.run(batch, now);
+    } finally {
+      this.running = false;
+    }
+  }
+
+  private async run(batch: Batch, now: number): Promise<Step> {
+    const { rate } = limits(this.env);
     const token = await this.ctx.storage.get<Token>("token");
     const fresh = token !== undefined && token.expiresAt - TOKEN_MARGIN_MS > now;
     const wait = await this.takeSlots(fresh ? 1 : 2, now, rate - PLAYER_HEADROOM, rate);
     if (wait > 0) {
-      await this.ctx.storage.setAlarm(now + wait);
-      return;
+      return { kind: "later", at: now + wait };
     }
     this.turn += 1;
     this.turns.set(batch.source, this.turn);
@@ -190,8 +240,7 @@ export class OsuGate extends DurableObject<Env> {
       if (response.status === 429) {
         const after = Number(response.headers.get("retry-after"));
         this.pausedUntil = now + (Number.isFinite(after) && after > 0 ? after : 60) * 1000;
-        await this.ctx.storage.setAlarm(this.pausedUntil);
-        return;
+        return { kind: "later", at: this.pausedUntil };
       }
       if (batch.byId && response.status === 200) {
         const data = await response.json<{ beatmaps: BeatmapJson[] }>();
@@ -215,11 +264,7 @@ export class OsuGate extends DurableObject<Env> {
         }
       }
     }
-    if (this.items.size > 0) {
-      await this.ctx.storage.setAlarm(now + NEXT_RUN_MS);
-    } else {
-      await this.scheduleCachePurge();
-    }
+    return this.items.size > 0 ? { kind: "ran" } : { kind: "empty" };
   }
 
   async player(path: string, source: string): Promise<GateAnswer> {

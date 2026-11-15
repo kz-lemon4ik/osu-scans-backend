@@ -82,7 +82,17 @@ async function maps(request: Request, env: Env, gate: DurableObjectStub<import("
     if (queued.kind === "busy_today") {
       return json({ error: "busy_today" }, 503);
     }
-    retryAfter = queued.retryAfter;
+    const after = await lookUp(
+      env.DB,
+      { ids: lookup.pendingIds, md5s: lookup.pendingMd5s, oddIds: [], oddMd5s: [] },
+      Math.floor(Date.now() / 1000),
+    );
+    lookup.bodies.push(...after.bodies);
+    lookup.missingIds.push(...after.missingIds);
+    lookup.missingMd5s.push(...after.missingMd5s);
+    lookup.pendingIds = after.pendingIds;
+    lookup.pendingMd5s = after.pendingMd5s;
+    retryAfter = after.pendingIds.length > 0 || after.pendingMd5s.length > 0 ? queued.retryAfter : null;
   }
   return new Response(mapsBody(lookup, retryAfter), { headers: { "content-type": "application/json" } });
 }

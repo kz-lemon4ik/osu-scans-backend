@@ -1,7 +1,7 @@
 import type { Env } from "./env";
 import type { GateAnswer } from "./gate";
 import { MAX_BODY, lookUp, mapsBody, parseMapsRequest, readLimited, sourceOf } from "./maps";
-import { callback, logout, preflight, startLogin, whoAmI } from "./login";
+import { callback, logout, poll, preflight, startAppLogin, startLogin, whoAmI } from "./login";
 
 export { OsuGate } from "./gate";
 
@@ -95,6 +95,12 @@ export default {
     }
     if (url.pathname === "/api/auth/callback") {
       return request.method === "GET" ? callback(request, env, nowS) : json({ error: "method_not_allowed" }, 405, { allow: "GET" });
+    }
+    if (url.pathname === "/v1/auth/start") {
+      return request.method === "GET" ? startAppLogin(request, env, nowS) : json({ error: "method_not_allowed" }, 405, { allow: "GET" });
+    }
+    if (url.pathname === "/v1/auth/poll") {
+      return request.method === "POST" ? poll(request, env, nowS) : json({ error: "method_not_allowed" }, 405, { allow: "POST" });
     }
     if (url.pathname === "/api/user/me") {
       if (request.method === "OPTIONS") {

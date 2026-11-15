@@ -1,8 +1,20 @@
-import { clearedCookie, createSession, randomToken, revokeSession, saveAccount, sessionCookie, sessionOf, settings } from "./auth";
+import {
+  clearedCookie,
+  createSession,
+  randomToken,
+  revokeSession,
+  saveAccount,
+  sessionCookie,
+  sessionOf,
+  settings,
+  sha256Hex,
+} from "./auth";
 import type { Env } from "./env";
 import { OSU_ORIGIN, type OsuUser, exchangeCode, me } from "./osu";
 
 const LOGIN_TTL_S = 600;
+const HEX_64 = /^[0-9a-f]{64}$/;
+const POLL_BODY = 1024;
 
 interface Pending {
   kind: "web" | "app";
@@ -94,4 +106,50 @@ export async function whoAmI(request: Request, env: Env, nowS: number): Promise<
 export async function logout(request: Request, env: Env): Promise<Response> {
   await revokeSession(request, env.DB);
   return new Response(null, { status: 204, headers: { "set-cookie": clearedCookie(), ...siteHeaders(request, env) } });
+}
+
+function json(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+}
+
+export function startAppLogin(request: Request, env: Env, nowS: number): Promise<Response> | Response {
+  const challenge = new URL(request.url).searchParams.get("challenge") ?? "";
+  if (!HEX_64.test(challenge)) {
+    return json({ error: "bad_request" }, 400);
+  }
+  return startLogin(env, "app", challenge, nowS);
+}
+
+async function verifierOf(request: Request): Promise<string | null> {
+  const text = await request.text();
+  if (text.length > POLL_BODY) {
+    return null;
+  }
+  try {
+    const data = JSON.parse(text) as { verifier?: unknown };
+    return typeof data.verifier === "string" && HEX_64.test(data.verifier) ? data.verifier : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function poll(request: Request, env: Env, nowS: number): Promise<Response> {
+  const verifier = await verifierOf(request);
+  if (verifier === null) {
+    return json({ error: "bad_request" }, 400);
+  }
+  const pending = await env.DB.prepare(
+    "SELECT state, osu_id, username, created_at FROM logins WHERE challenge = ? AND kind = 'app'",
+  )
+    .bind(await sha256Hex(verifier))
+    .first<{ state: string; osu_id: number | null; username: string | null; created_at: number }>();
+  if (!pending || pending.created_at <= nowS - LOGIN_TTL_S) {
+    return json({ error: "login_expired" }, 410);
+  }
+  if (pending.osu_id === null) {
+    return json({ status: "pending", retry_after: 2 }, 202);
+  }
+  await env.DB.prepare("DELETE FROM logins WHERE state = ?").bind(pending.state).run();
+  const token = await createSession(env.DB, pending.osu_id, "app", nowS);
+  return json({ token, osu_id: pending.osu_id, username: pending.username ?? "" });
 }

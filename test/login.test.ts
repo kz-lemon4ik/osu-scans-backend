@@ -1,5 +1,6 @@
 import { SELF, env } from "cloudflare:test";
 import { afterEach, describe, expect, it } from "vitest";
+import { sha256Hex } from "../src/auth";
 import { fakeOsu } from "./helpers";
 
 let osu: ReturnType<typeof fakeOsu>;
@@ -124,5 +125,69 @@ describe("site login", () => {
     await startWeb();
     const count = await env.DB.prepare("SELECT COUNT(*) AS count FROM logins").first<{ count: number }>();
     expect(count?.count).toBe(1);
+  });
+});
+
+const VERIFIER = "a".repeat(64);
+
+async function startApp(verifier = VERIFIER): Promise<string> {
+  const response = await SELF.fetch(`https://api.test/v1/auth/start?challenge=${await sha256Hex(verifier)}`, {
+    redirect: "manual",
+  });
+  expect(response.status).toBe(302);
+  return new URL(response.headers.get("location") ?? "").searchParams.get("state") ?? "";
+}
+
+function poll(verifier: unknown): Promise<Response> {
+  return SELF.fetch("https://api.test/v1/auth/poll", { method: "POST", body: JSON.stringify({ verifier }) });
+}
+
+describe("app login", () => {
+  it("gives the app its session once after the callback", async () => {
+    osu = osuWithProfile();
+    const page = await callback({ code: "good", state: await startApp() });
+    expect(back(page)).toEqual({ source: "desktop", username: "Synthetic", user_id: "7" });
+    expect(page.headers.get("set-cookie")).toBeNull();
+    const done = await poll(VERIFIER);
+    expect(done.status).toBe(200);
+    const body = await done.json<{ token: string; osu_id: number; username: string }>();
+    expect(body).toEqual({ token: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/), osu_id: 7, username: "Synthetic" });
+    const me = await SELF.fetch("https://api.test/api/user/me", { headers: { authorization: `Bearer ${body.token}` } });
+    expect(me.status).toBe(200);
+    expect((await poll(VERIFIER)).status).toBe(410);
+  });
+
+  it("gives nothing for a wrong verifier", async () => {
+    osu = osuWithProfile();
+    await callback({ code: "good", state: await startApp() });
+    const wrong = await poll("b".repeat(64));
+    expect(wrong.status).toBe(410);
+    expect(await wrong.json()).toEqual({ error: "login_expired" });
+    expect((await poll(VERIFIER)).status).toBe(200);
+  });
+
+  it("says pending with retry_after before the callback", async () => {
+    await startApp();
+    const pending = await poll(VERIFIER);
+    expect(pending.status).toBe(202);
+    expect(await pending.json()).toEqual({ status: "pending", retry_after: 2 });
+  });
+
+  it("expires an app login after ten minutes", async () => {
+    osu = osuWithProfile();
+    const state = await startApp();
+    await env.DB.prepare("UPDATE logins SET created_at = created_at - 601 WHERE state = ?").bind(state).run();
+    expect(await (await poll(VERIFIER)).json()).toEqual({ error: "login_expired" });
+    expect(back(await callback({ code: "good", state }))).toEqual({ error: "login_expired" });
+  });
+
+  it("rejects a bad challenge or poll body", async () => {
+    for (const query of ["", "?challenge=xyz", `?challenge=${"A".repeat(64)}`]) {
+      expect((await SELF.fetch(`https://api.test/v1/auth/start${query}`, { redirect: "manual" })).status).toBe(400);
+    }
+    for (const body of ["not json", "{}", JSON.stringify({ verifier: "short" }), JSON.stringify({ verifier: 5 })]) {
+      expect((await SELF.fetch("https://api.test/v1/auth/poll", { method: "POST", body })).status).toBe(400);
+    }
+    expect((await SELF.fetch("https://api.test/v1/auth/poll")).status).toBe(405);
   });
 });

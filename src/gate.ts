@@ -130,7 +130,8 @@ export class OsuGate extends DurableObject<Env> {
         this.turn += 1;
         this.turns.set(source, this.turn);
       }
-      if ((await this.ctx.storage.getAlarm()) === null) {
+      const alarm = await this.ctx.storage.getAlarm();
+      if (alarm === null || alarm > now) {
         await this.ctx.storage.setAlarm(now);
       }
     }

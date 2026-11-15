@@ -355,6 +355,15 @@ describe("maps", () => {
     expect(osu.calls).toHaveLength(0);
   });
 
+  it("starts on new maps at once even when a cache purge is due later", async () => {
+    osu = osuKnowing(() => true);
+    await SELF.fetch("https://api.test/v1/osu/users/7/osu?key=id", { headers: await bearer(1) });
+    await ask(1, [1]);
+    const alarm = await runInDurableObject(gate(), async (_: OsuGate, state) => state.storage.getAlarm());
+    expect(alarm).not.toBeNull();
+    expect(alarm ?? Infinity).toBeLessThanOrEqual(Date.now() + 1000);
+  });
+
   it("counts the queue in the status", async () => {
     osu = osuKnowing(() => true);
     await ask(1, range(1, 60));

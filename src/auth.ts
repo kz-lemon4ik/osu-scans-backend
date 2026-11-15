@@ -1,0 +1,92 @@
+import type { Env } from "./env";
+import type { OsuUser } from "./osu";
+
+export const COOKIE = "lost_scores_session";
+export const SESSION_S = 90 * 86_400;
+const RENEW_S = 86_400;
+
+export function settings(env: Env): { site: string; redirect: string } {
+  if (!env.SITE_URL || !env.OSU_REDIRECT_URI) {
+    throw new Error("SITE_URL and OSU_REDIRECT_URI must be set");
+  }
+  return { site: env.SITE_URL.replace(/\/+$/, ""), redirect: env.OSU_REDIRECT_URI };
+}
+
+export function randomToken(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  return btoa(String.fromCharCode(...bytes))
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+}
+
+export async function sha256Hex(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+export async function createSession(db: D1Database, osuId: number, kind: "app" | "web", nowS: number): Promise<string> {
+  const token = randomToken();
+  await db
+    .prepare("INSERT INTO sessions (token_hash, osu_id, kind, created_at, expires_at) VALUES (?, ?, ?, ?, ?)")
+    .bind(await sha256Hex(token), osuId, kind, nowS, nowS + SESSION_S)
+    .run();
+  return token;
+}
+
+function tokenOf(request: Request): string | null {
+  const header = request.headers.get("authorization") ?? "";
+  if (header.startsWith("Bearer ")) {
+    return header.slice(7).trim() || null;
+  }
+  for (const part of (request.headers.get("cookie") ?? "").split(";")) {
+    const [name, ...value] = part.trim().split("=");
+    if (name === COOKIE) {
+      return value.join("=") || null;
+    }
+  }
+  return null;
+}
+
+export async function sessionOf(request: Request, db: D1Database, nowS: number): Promise<number | null> {
+  const token = tokenOf(request);
+  if (!token) {
+    return null;
+  }
+  const hash = await sha256Hex(token);
+  const row = await db
+    .prepare("SELECT osu_id, expires_at FROM sessions WHERE token_hash = ?")
+    .bind(hash)
+    .first<{ osu_id: number; expires_at: number }>();
+  if (!row || row.expires_at <= nowS) {
+    return null;
+  }
+  if (row.expires_at < nowS + SESSION_S - RENEW_S) {
+    await db.prepare("UPDATE sessions SET expires_at = ? WHERE token_hash = ?").bind(nowS + SESSION_S, hash).run();
+  }
+  return row.osu_id;
+}
+
+export async function revokeSession(request: Request, db: D1Database): Promise<void> {
+  const token = tokenOf(request);
+  if (token) {
+    await db.prepare("DELETE FROM sessions WHERE token_hash = ?").bind(await sha256Hex(token)).run();
+  }
+}
+
+export async function saveAccount(db: D1Database, user: OsuUser, nowS: number): Promise<void> {
+  await db
+    .prepare(
+      "INSERT INTO accounts (osu_id, username, previous_names, created_at, seen_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(osu_id) DO UPDATE SET username = excluded.username, previous_names = excluded.previous_names, seen_at = excluded.seen_at",
+    )
+    .bind(user.id, user.username, JSON.stringify(user.previous_usernames ?? []), nowS, nowS)
+    .run();
+}
+
+export function sessionCookie(token: string): string {
+  return `${COOKIE}=${token}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${SESSION_S}`;
+}
+
+export function clearedCookie(): string {
+  return `${COOKIE}=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0`;
+}

@@ -2,6 +2,12 @@ export const OSU_ORIGIN = "https://osu.ppy.sh";
 const USER_AGENT = "lost-scores-server";
 const TIMEOUT_MS = 10_000;
 
+export interface OsuUser {
+  id: number;
+  username: string;
+  previous_usernames?: string[];
+}
+
 export interface Token {
   value: string;
   expiresAt: number;

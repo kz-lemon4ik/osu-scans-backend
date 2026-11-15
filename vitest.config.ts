@@ -8,7 +8,13 @@ export default defineConfig(async () => {
       cloudflareTest({
         wrangler: { configPath: "./wrangler.toml" },
         miniflare: {
-          bindings: { TEST_MIGRATIONS: migrations, OSU_CLIENT_ID: "1", OSU_CLIENT_SECRET: "test" },
+          bindings: {
+            TEST_MIGRATIONS: migrations,
+            OSU_CLIENT_ID: "1",
+            OSU_CLIENT_SECRET: "test",
+            SITE_URL: "https://site.test",
+            OSU_REDIRECT_URI: "https://api.test/api/auth/callback",
+          },
         },
       }),
     ],

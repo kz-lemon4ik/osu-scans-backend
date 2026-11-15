@@ -26,6 +26,7 @@ const MAX_CODE = 4096;
 interface Pending {
   kind: "web" | "app";
   port: number | null;
+  challenge: string | null;
   code: string | null;
   created_at: number;
 }
@@ -60,8 +61,10 @@ function expired(site: string): Response {
 }
 
 function finish(site: string, pending: Pending, params: Record<string, string>, session?: string): Response {
-  const query = new URLSearchParams(params);
-  const location = pending.kind === "app" ? `http://127.0.0.1:${pending.port}/?${query}` : `${site}/oauth/success?${query}`;
+  const location =
+    pending.kind === "app"
+      ? `http://127.0.0.1:${pending.port}/?${new URLSearchParams({ ...params, challenge: pending.challenge ?? "" })}`
+      : `${site}/oauth/success?${new URLSearchParams(params)}`;
   const response = new Response(null, { status: 302, headers: { location } });
   response.headers.append("set-cookie", loginCookie("", 0));
   if (session) {
@@ -81,7 +84,7 @@ export async function callback(request: Request, env: Env, nowS: number): Promis
   const nonce = cookieOf(request, LOGIN_COOKIE);
   const pending =
     state && nonce
-      ? await env.DB.prepare("SELECT kind, port, code, created_at FROM logins WHERE state = ? AND browser = ?")
+      ? await env.DB.prepare("SELECT kind, port, challenge, code, created_at FROM logins WHERE state = ? AND browser = ?")
           .bind(state, await sha256Hex(nonce))
           .first<Pending>()
       : null;

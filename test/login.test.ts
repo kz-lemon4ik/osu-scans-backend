@@ -223,8 +223,9 @@ describe("app login", () => {
     const state = await startApp();
     const page = await callback({ code: "good", state });
     expect(page.headers.get("set-cookie") ?? "").not.toContain("lost_scores_session=");
-    const { code } = toApp(page);
+    const { code, challenge } = toApp(page);
     expect(code).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(challenge).toBe(await sha256Hex(VERIFIER));
     expect(back(await callback({ code: "good", state }))).toEqual({ error: "login_expired" });
     const done = await redeem({ code, verifier: VERIFIER });
     expect(done.status).toBe(200);
@@ -254,8 +255,9 @@ describe("app login", () => {
 
   it("tells the waiting app when the login fails on osu!", async () => {
     osu = osuWithProfile();
-    expect(toApp(await callback({ error: "access_denied", state: await startApp() }))).toEqual({ error: "access_denied" });
-    expect(toApp(await callback({ code: "bad", state: await startApp() }))).toEqual({ error: "osu_refused" });
+    const challenge = await sha256Hex(VERIFIER);
+    expect(toApp(await callback({ error: "access_denied", state: await startApp() }))).toEqual({ error: "access_denied", challenge });
+    expect(toApp(await callback({ code: "bad", state: await startApp() }))).toEqual({ error: "osu_refused", challenge });
   });
 
   it("expires an app login after ten minutes", async () => {

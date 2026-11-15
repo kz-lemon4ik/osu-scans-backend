@@ -1,6 +1,7 @@
 import type { Env } from "./env";
 import type { GateAnswer } from "./gate";
 import { MAX_BODY, lookUp, mapsBody, parseMapsRequest, readLimited, sourceOf } from "./maps";
+import { callback, logout, preflight, startLogin, whoAmI } from "./login";
 
 export { OsuGate } from "./gate";
 
@@ -88,6 +89,25 @@ async function maps(request: Request, env: Env, gate: DurableObjectStub<import("
 export default {
   async fetch(request, env): Promise<Response> {
     const url = new URL(request.url);
+    const nowS = Math.floor(Date.now() / 1000);
+    if (url.pathname === "/api/auth/web-login") {
+      return request.method === "GET" ? startLogin(env, "web", null, nowS) : json({ error: "method_not_allowed" }, 405, { allow: "GET" });
+    }
+    if (url.pathname === "/api/auth/callback") {
+      return request.method === "GET" ? callback(request, env, nowS) : json({ error: "method_not_allowed" }, 405, { allow: "GET" });
+    }
+    if (url.pathname === "/api/user/me") {
+      if (request.method === "OPTIONS") {
+        return preflight(request, env);
+      }
+      return request.method === "GET" ? whoAmI(request, env, nowS) : json({ error: "method_not_allowed" }, 405, { allow: "GET" });
+    }
+    if (url.pathname === "/api/auth/logout") {
+      if (request.method === "OPTIONS") {
+        return preflight(request, env);
+      }
+      return request.method === "POST" ? logout(request, env) : json({ error: "method_not_allowed" }, 405, { allow: "POST" });
+    }
     const gate = env.GATE.get(env.GATE.idFromName("osu"));
     if (url.pathname === "/v1/status") {
       if (request.method !== "GET") {

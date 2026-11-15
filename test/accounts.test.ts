@@ -10,11 +10,11 @@ afterEach(() => osu?.restore());
 const nowS = () => Math.floor(Date.now() / 1000);
 
 function maps(headers: Record<string, string>): Promise<Response> {
-  return SELF.fetch("https://api.test/v1/maps", { method: "POST", headers, body: JSON.stringify({ ids: [1], md5s: [] }) });
+  return SELF.fetch("https://api.test/api/v1/maps", { method: "POST", headers, body: JSON.stringify({ ids: [1], md5s: [] }) });
 }
 
 function player(headers: Record<string, string>): Promise<Response> {
-  return SELF.fetch("https://api.test/v1/osu/users/7/osu?key=id", { headers });
+  return SELF.fetch("https://api.test/api/v1/osu/users/7/osu?key=id", { headers });
 }
 
 describe("accounts", () => {
@@ -29,7 +29,7 @@ describe("accounts", () => {
       }
     }
     expect(osu.calls).toHaveLength(0);
-    const status = await (await SELF.fetch("https://api.test/v1/status")).json<{ queue: { maps: number } }>();
+    const status = await (await SELF.fetch("https://api.test/api/v1/status")).json<{ queue: { maps: number } }>();
     expect(status.queue.maps).toBe(0);
   });
 
@@ -61,13 +61,13 @@ describe("accounts", () => {
     const heavy = await bearer(1);
     const statuses: number[] = [];
     for (let id = 1; id <= 8; id++) {
-      statuses.push((await SELF.fetch(`https://api.test/v1/osu/users/${id}/osu?key=id`, { headers: heavy })).status);
+      statuses.push((await SELF.fetch(`https://api.test/api/v1/osu/users/${id}/osu?key=id`, { headers: heavy })).status);
     }
     expect(statuses).toEqual([200, 200, 200, 200, 200, 200, 429, 429]);
-    expect((await SELF.fetch("https://api.test/v1/osu/users/1/osu?key=id", { headers: heavy })).status).toBe(200);
+    expect((await SELF.fetch("https://api.test/api/v1/osu/users/1/osu?key=id", { headers: heavy })).status).toBe(200);
     const other = await bearer(2);
     expect((await player(other)).status).toBe(200);
-    await SELF.fetch("https://api.test/v1/maps", { method: "POST", headers: other, body: JSON.stringify({ ids: [500], md5s: [] }) });
+    await SELF.fetch("https://api.test/api/v1/maps", { method: "POST", headers: other, body: JSON.stringify({ ids: [500], md5s: [] }) });
     await runDurableObjectAlarm(env.GATE.get(env.GATE.idFromName("osu")));
     expect(osu.apiCalls().filter((call) => call.url.pathname === "/api/v2/beatmaps")).toHaveLength(1);
   });

@@ -9,7 +9,7 @@ DAILY_CEILING = "60000"
 ACCOUNT_CEILING = "5000"
 INLINE_CALLS = "10"
 SITE_URL = "https://lost.lemon4ik.kz"
-OSU_REDIRECT_URI = "https://api.lemon4ik.kz/api/auth/callback"
+OSU_REDIRECT_URI = "https://lost.lemon4ik.kz/api/auth/callback"
 
 [[d1_databases]]
 binding = "DB"

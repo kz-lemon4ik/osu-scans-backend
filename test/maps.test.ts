@@ -47,7 +47,7 @@ function gate() {
 }
 
 async function ask(account: number, ids: number[] = [], md5s: string[] = []) {
-  const response = await SELF.fetch("https://api.test/v1/maps", {
+  const response = await SELF.fetch("https://api.test/api/v1/maps", {
     method: "POST",
     headers: { "content-type": "application/json", "cf-connecting-ip": "10.0.0.1", ...(await bearer(account)) },
     body: JSON.stringify({ ids, md5s }),
@@ -202,7 +202,7 @@ describe("maps", () => {
     const again = await ask(1, [21]);
     expect(again.body.pending_ids).toEqual([21]);
     expect(again.body.retry_after).toBeGreaterThanOrEqual(4);
-    const status = await (await SELF.fetch("https://api.test/v1/status")).json<{ queue: { maps: number } }>();
+    const status = await (await SELF.fetch("https://api.test/api/v1/status")).json<{ queue: { maps: number } }>();
     expect(status.queue.maps).toBe(1);
   });
 
@@ -286,7 +286,7 @@ describe("maps", () => {
 
   it("purges old player answers in the alarm too", async () => {
     osu = osuKnowing(() => true);
-    await SELF.fetch("https://api.test/v1/osu/users/7/osu?key=id", { headers: await bearer(1) });
+    await SELF.fetch("https://api.test/api/v1/osu/users/7/osu?key=id", { headers: await bearer(1) });
     await runInDurableObject(gate(), async (_: OsuGate, state) => {
       state.storage.sql.exec("UPDATE cache SET at = ?", Date.now() - 6 * 60_000);
     });
@@ -309,7 +309,7 @@ describe("maps", () => {
     await ask(1, [31]);
     await runDurableObjectAlarm(gate());
     expect(batchSizes()).toEqual([]);
-    const player = await SELF.fetch("https://api.test/v1/osu/users/7/osu?key=id", { headers: await bearer(1) });
+    const player = await SELF.fetch("https://api.test/api/v1/osu/users/7/osu?key=id", { headers: await bearer(1) });
     expect(player.status).toBe(200);
   });
 
@@ -325,7 +325,7 @@ describe("maps", () => {
       "x".repeat(70_000),
     ];
     for (const body of bad) {
-      const response = await SELF.fetch("https://api.test/v1/maps", { method: "POST", headers: await bearer(1), body });
+      const response = await SELF.fetch("https://api.test/api/v1/maps", { method: "POST", headers: await bearer(1), body });
       expect(response.status).toBe(400);
     }
     expect(await runDurableObjectAlarm(gate())).toBe(false);
@@ -348,7 +348,7 @@ describe("maps", () => {
     for (let start = 1; start <= 2500; start += 500) {
       await ask(1, range(start, start + 499));
     }
-    const status = await (await SELF.fetch("https://api.test/v1/status")).json<{ queue: { maps: number } }>();
+    const status = await (await SELF.fetch("https://api.test/api/v1/status")).json<{ queue: { maps: number } }>();
     expect(status.queue.maps).toBe(2000);
     const more = await ask(1, range(2001, 2010));
     expect(more.body.pending_ids).toEqual(range(2001, 2010));
@@ -366,7 +366,7 @@ describe("maps", () => {
         controller.close();
       },
     });
-    const response = await SELF.fetch("https://api.test/v1/maps", {
+    const response = await SELF.fetch("https://api.test/api/v1/maps", {
       method: "POST",
       headers: await bearer(1),
       body,
@@ -378,7 +378,7 @@ describe("maps", () => {
 
   it("starts on new maps at once even when a cache purge is due later", async () => {
     osu = osuKnowing(() => true);
-    await SELF.fetch("https://api.test/v1/osu/users/7/osu?key=id", { headers: await bearer(1) });
+    await SELF.fetch("https://api.test/api/v1/osu/users/7/osu?key=id", { headers: await bearer(1) });
     await ask(1, range(1, 300));
     const alarm = await runInDurableObject(gate(), async (_: OsuGate, state) => state.storage.getAlarm());
     expect(alarm).not.toBeNull();
@@ -389,7 +389,7 @@ describe("maps", () => {
     osu = osuKnowing(() => true);
     await ask(1, range(1, 300));
     await ask(2, [1000]);
-    const status = await (await SELF.fetch("https://api.test/v1/status")).json();
+    const status = await (await SELF.fetch("https://api.test/api/v1/status")).json();
     expect(status).toEqual({ queue: { maps: 301, scans: 2 }, rate_per_minute: 60 });
   });
 });

@@ -21,7 +21,7 @@ type Route = { kind: "player"; path: string } | { kind: "bad" } | { kind: "none"
 function playerRoute(url: URL): Route {
   const params = url.searchParams;
   const keys = [...params.keys()].sort().join(",");
-  const user = url.pathname.match(/^\/v1\/osu\/users\/([^/]+)\/osu$/);
+  const user = url.pathname.match(/^\/api\/v1\/osu\/users\/([^/]+)\/osu$/);
   if (user) {
     let value: string;
     try {
@@ -37,7 +37,7 @@ function playerRoute(url: URL): Route {
     }
     return { kind: "bad" };
   }
-  const best = url.pathname.match(/^\/v1\/osu\/users\/([^/]+)\/scores\/best$/);
+  const best = url.pathname.match(/^\/api\/v1\/osu\/users\/([^/]+)\/scores\/best$/);
   if (best) {
     const offset = params.get("offset");
     if (
@@ -116,10 +116,10 @@ export default {
     if (url.pathname === "/api/auth/callback") {
       return request.method === "GET" ? callback(request, env, nowS) : json({ error: "method_not_allowed" }, 405, { allow: "GET" });
     }
-    if (url.pathname === "/v1/auth/start") {
+    if (url.pathname === "/api/v1/auth/start") {
       return request.method === "GET" ? startAppLogin(request, env, nowS) : json({ error: "method_not_allowed" }, 405, { allow: "GET" });
     }
-    if (url.pathname === "/v1/auth/token") {
+    if (url.pathname === "/api/v1/auth/token") {
       return request.method === "POST" ? redeem(request, env, nowS) : json({ error: "method_not_allowed" }, 405, { allow: "POST" });
     }
     if (url.pathname === "/api/user/me") {
@@ -135,13 +135,13 @@ export default {
       return request.method === "POST" ? logout(request, env) : json({ error: "method_not_allowed" }, 405, { allow: "POST" });
     }
     const gate = gateOf(env);
-    if (url.pathname === "/v1/status") {
+    if (url.pathname === "/api/v1/status") {
       if (request.method !== "GET") {
         return json({ error: "method_not_allowed" }, 405, { allow: "GET" });
       }
       return json({ queue: await gate.stats(), rate_per_minute: Number(env.OSU_RATE_PER_MINUTE) });
     }
-    if (url.pathname === "/v1/maps") {
+    if (url.pathname === "/api/v1/maps") {
       if (request.method !== "POST") {
         return json({ error: "method_not_allowed" }, 405, { allow: "POST" });
       }

@@ -199,7 +199,7 @@ const VERIFIER = "a".repeat(64);
 const PORT = 53682;
 
 async function startApp(verifier = VERIFIER, port = PORT): Promise<string> {
-  const response = await SELF.fetch(`https://api.test/v1/auth/start?challenge=${await sha256Hex(verifier)}&port=${port}`, {
+  const response = await SELF.fetch(`https://api.test/api/v1/auth/start?challenge=${await sha256Hex(verifier)}&port=${port}`, {
     redirect: "manual",
   });
   expect(response.status).toBe(302);
@@ -214,7 +214,7 @@ function toApp(response: Response): Record<string, string> {
 }
 
 function redeem(body: unknown): Promise<Response> {
-  return SELF.fetch("https://api.test/v1/auth/token", { method: "POST", body: typeof body === "string" ? body : JSON.stringify(body) });
+  return SELF.fetch("https://api.test/api/v1/auth/token", { method: "POST", body: typeof body === "string" ? body : JSON.stringify(body) });
 }
 
 describe("app login", () => {
@@ -279,7 +279,7 @@ describe("app login", () => {
       `?challenge=${challenge}&port=70000`,
       `?challenge=${challenge}&port=1e4`,
     ]) {
-      expect((await SELF.fetch(`https://api.test/v1/auth/start${query}`, { redirect: "manual" })).status, query).toBe(400);
+      expect((await SELF.fetch(`https://api.test/api/v1/auth/start${query}`, { redirect: "manual" })).status, query).toBe(400);
     }
     for (const body of [
       "not json",
@@ -290,6 +290,6 @@ describe("app login", () => {
     ]) {
       expect((await redeem(body)).status).toBe(400);
     }
-    expect((await SELF.fetch("https://api.test/v1/auth/token")).status).toBe(405);
+    expect((await SELF.fetch("https://api.test/api/v1/auth/token")).status).toBe(405);
   });
 });

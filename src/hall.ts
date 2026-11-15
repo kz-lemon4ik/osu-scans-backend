@@ -1,0 +1,156 @@
+import { sessionOf } from "./auth";
+import type { Env } from "./env";
+import { json, loadScan, ownList, type SavedScan } from "./submissions";
+
+const TABLE_SIZE = 100;
+const PAGE = 50;
+const MAX_PAGE = 100;
+const SHOWN = "s.visibility = 'public' AND s.status IN ('unverified', 'verified')";
+
+interface Row {
+  id: string;
+  osu_id: number;
+  username: string;
+  made_at: number;
+  visibility: string;
+  status: string;
+  current_pp: number | null;
+  potential_pp: number | null;
+  lost_pp: number | null;
+  global_rank: number | null;
+  lost_ranked: number;
+}
+
+interface Page {
+  offset: number;
+  limit: number;
+}
+
+function iso(unixS: number): string {
+  return new Date(unixS * 1000).toISOString();
+}
+
+export function pageOf(url: URL): Page {
+  const offset = Number(url.searchParams.get("offset") ?? "0");
+  const limit = Number(url.searchParams.get("limit") ?? String(PAGE));
+  return {
+    offset: Number.isInteger(offset) && offset >= 0 ? offset : 0,
+    limit: Number.isInteger(limit) && limit >= 1 ? Math.min(limit, MAX_PAGE) : PAGE,
+  };
+}
+
+export async function table(env: Env): Promise<Response> {
+  const { results } = await env.DB.prepare(
+    `SELECT s.osu_id, a.username, s.made_at, s.status, s.current_pp, s.potential_pp, s.lost_pp, s.lost_ranked FROM submissions s JOIN accounts a ON a.osu_id = s.osu_id WHERE ${SHOWN} AND s.id = (SELECT t.id FROM submissions t WHERE t.osu_id = s.osu_id AND t.visibility = 'public' AND t.status IN ('unverified', 'verified') ORDER BY t.created_at DESC, t.id DESC LIMIT 1) ORDER BY s.lost_pp DESC, s.created_at ASC LIMIT ?`,
+  )
+    .bind(TABLE_SIZE)
+    .all<Row>();
+  return json(
+    results.map((row) => ({
+      username: row.username,
+      user_id: row.osu_id,
+      scan_date: iso(row.made_at),
+      lost_scores_count: row.lost_ranked,
+      total_pp_gain: row.lost_pp,
+      current_pp: row.current_pp,
+      potential_pp: row.potential_pp,
+      verified: row.status === "verified",
+    })),
+  );
+}
+
+function lostScore(row: Record<string, unknown>): Record<string, unknown> {
+  const hits = (typeof row.hits === "object" && row.hits !== null ? row.hits : {}) as Record<string, unknown>;
+  return {
+    pp: row.pp,
+    beatmap_id: row.beatmap_id,
+    beatmapset_id: row.beatmapset_id,
+    artist: row.artist,
+    title: row.title,
+    creator: row.creator,
+    version: row.version,
+    mods: typeof row.mods === "string" ? (row.mods.match(/.{2}/g) ?? []) : [],
+    accuracy: row.accuracy,
+    count100: hits.n100,
+    count50: hits.n50,
+    countMiss: hits.misses,
+    rank: row.grade,
+    score_time: typeof row.unix_time === "number" ? iso(row.unix_time) : null,
+  };
+}
+
+function detail(row: Row, scan: SavedScan, page: Page): Record<string, unknown> {
+  return {
+    metadata: { analysis_timestamp: iso(row.made_at), user_identifier: row.username },
+    summary_stats: {
+      lost_scores_found: row.lost_ranked,
+      current_pp: row.current_pp,
+      potential_pp: row.potential_pp,
+      delta_pp: row.lost_pp,
+      current_global_rank: row.global_rank ?? 0,
+    },
+    lost_scores: scan.lost.slice(page.offset, page.offset + page.limit).map(lostScore),
+    total_count: scan.lost.length,
+    verified: row.status === "verified",
+  };
+}
+
+const ROW = "SELECT s.id, s.osu_id, a.username, s.made_at, s.visibility, s.status, s.current_pp, s.potential_pp, s.lost_pp, s.global_rank, s.lost_ranked FROM submissions s JOIN accounts a ON a.osu_id = s.osu_id";
+
+async function accountOfIdentifier(db: D1Database, identifier: string): Promise<number | null> {
+  const byName = await db.prepare("SELECT osu_id FROM accounts WHERE username = ? COLLATE NOCASE").bind(identifier).first<{ osu_id: number }>();
+  if (byName) {
+    return byName.osu_id;
+  }
+  const byPrevious = await db
+    .prepare("SELECT a.osu_id FROM accounts a, json_each(a.previous_names) p WHERE p.value = ? COLLATE NOCASE LIMIT 1")
+    .bind(identifier)
+    .first<{ osu_id: number }>();
+  if (byPrevious) {
+    return byPrevious.osu_id;
+  }
+  if (/^\d{1,10}$/.test(identifier)) {
+    const byId = await db.prepare("SELECT osu_id FROM accounts WHERE osu_id = ?").bind(Number(identifier)).first<{ osu_id: number }>();
+    return byId?.osu_id ?? null;
+  }
+  return null;
+}
+
+async function shown(env: Env, row: Row | null, page: Page): Promise<Response> {
+  const scan = row ? await loadScan(env, row.id) : null;
+  if (!row || !scan) {
+    return json({ error: "not_found" }, 404);
+  }
+  return json(detail(row, scan, page));
+}
+
+export async function player(env: Env, identifier: string, page: Page): Promise<Response> {
+  const osuId = await accountOfIdentifier(env.DB, identifier);
+  if (osuId === null) {
+    return json({ error: "not_found" }, 404);
+  }
+  const row = await env.DB.prepare(`${ROW} WHERE s.osu_id = ? AND ${SHOWN} ORDER BY s.created_at DESC, s.id DESC LIMIT 1`)
+    .bind(osuId)
+    .first<Row>();
+  return shown(env, row, page);
+}
+
+export async function one(request: Request, env: Env, nowS: number, id: string, page: Page): Promise<Response> {
+  const row = await env.DB.prepare(`${ROW} WHERE s.id = ?`).bind(id).first<Row>();
+  if (!row) {
+    return json({ error: "not_found" }, 404);
+  }
+  const listed = row.visibility === "public" && (row.status === "unverified" || row.status === "verified");
+  if (!listed && (await sessionOf(request, env.DB, nowS)) !== row.osu_id) {
+    return json({ error: "not_found" }, 404);
+  }
+  return shown(env, row, page);
+}
+
+export async function ownForSite(request: Request, env: Env, nowS: number): Promise<Response> {
+  const osuId = await sessionOf(request, env.DB, nowS);
+  if (osuId === null) {
+    return json({ error: "login_required" }, 401);
+  }
+  return json(await ownList(env.DB, osuId));
+}

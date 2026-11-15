@@ -1,0 +1,174 @@
+import { SELF, env } from "cloudflare:test";
+import { describe, expect, it } from "vitest";
+import { createSession, saveAccount } from "../src/auth";
+import { bearer, lostRow, scanOf } from "./helpers";
+
+const nowS = () => Math.floor(Date.now() / 1000);
+
+interface Options {
+  publish?: boolean;
+  status?: string;
+}
+
+async function account(osuId: number, username: string, previous: string[] = []): Promise<void> {
+  await saveAccount(env.DB, { id: osuId, username, previous_usernames: previous }, nowS());
+}
+
+async function scanFor(osuId: number, scan: Record<string, unknown>, options: Options = {}): Promise<string> {
+  await env.DB.prepare("UPDATE submissions SET created_at = created_at - 3601 WHERE osu_id = ?").bind(osuId).run();
+  const headers = await bearer(osuId);
+  const response = await SELF.fetch("https://api.test/api/v1/submissions", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ app: "0.7.27", formula: "2026.1026.0", scan }),
+  });
+  expect(response.status).toBe(201);
+  const { id } = await response.json<{ id: string }>();
+  if (options.publish !== false) {
+    await SELF.fetch(`https://api.test/api/v1/submissions/${id}/publish`, { method: "POST", headers });
+  }
+  if (options.status) {
+    await env.DB.prepare("UPDATE submissions SET status = ? WHERE id = ?").bind(options.status, id).run();
+  }
+  return id;
+}
+
+function gain(osuId: number, current: number, potential: number, made = 1_800_000_000): Record<string, unknown> {
+  return scanOf(osuId, {
+    made_at: made,
+    potential: { current_pp: current, potential_pp: potential, global_rank: 100 + osuId },
+  });
+}
+
+async function table(): Promise<Record<string, unknown>[]> {
+  const response = await SELF.fetch("https://api.test/api/submissions/list");
+  expect(response.status).toBe(200);
+  return response.json();
+}
+
+describe("hall of fame", () => {
+  it("shows the latest public scan of each player by lost pp", async () => {
+    await account(1, "Alpha");
+    await account(2, "Beta");
+    await account(3, "Gamma");
+    await account(4, "Delta");
+    await account(5, "Echo");
+    const alphaOld = await scanFor(1, gain(1, 1000, 1080));
+    const alphaNew = await scanFor(1, gain(1, 1000, 1100, 1_800_000_100));
+    await scanFor(2, gain(2, 2000, 2050), { status: "verified" });
+    await scanFor(3, gain(3, 3000, 3500), { status: "hidden" });
+    await scanFor(4, gain(4, 4000, 4500), { publish: false });
+    await scanFor(5, gain(5, 5000, 5500), { status: "rejected" });
+    expect(await table()).toEqual([
+      {
+        username: "Alpha",
+        user_id: 1,
+        scan_date: new Date(1_800_000_100 * 1000).toISOString(),
+        lost_scores_count: 2,
+        total_pp_gain: 100,
+        current_pp: 1000,
+        potential_pp: 1100,
+        verified: false,
+      },
+      {
+        username: "Beta",
+        user_id: 2,
+        scan_date: new Date(1_800_000_000 * 1000).toISOString(),
+        lost_scores_count: 2,
+        total_pp_gain: 50,
+        current_pp: 2000,
+        potential_pp: 2050,
+        verified: true,
+      },
+    ]);
+    const owner = await bearer(1);
+    await SELF.fetch(`https://api.test/api/v1/submissions/${alphaNew}/unpublish`, { method: "POST", headers: owner });
+    expect((await table()).map((row) => [row.username, row.total_pp_gain])).toEqual([
+      ["Alpha", 80],
+      ["Beta", 50],
+    ]);
+    await SELF.fetch(`https://api.test/api/v1/submissions/${alphaOld}`, { method: "DELETE", headers: owner });
+    expect((await table()).map((row) => row.username)).toEqual(["Beta"]);
+  });
+
+  it("pages the lost plays of a player in the site's shape", async () => {
+    await account(7, "Synthetic");
+    await scanFor(7, scanOf(7, { lost: [lostRow(1), lostRow(2), lostRow(3)], lost_total: 3, lost_ranked: 3 }));
+    const response = await SELF.fetch("https://api.test/api/submissions/synthetic?offset=1&limit=1");
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      metadata: { analysis_timestamp: new Date(1_800_000_000 * 1000).toISOString(), user_identifier: "Synthetic" },
+      summary_stats: {
+        lost_scores_found: 3,
+        current_pp: 1000,
+        potential_pp: 1054.5,
+        delta_pp: 54.5,
+        current_global_rank: 12345,
+      },
+      lost_scores: [
+        {
+          pp: 202,
+          beatmap_id: 2,
+          beatmapset_id: 20,
+          artist: "Artist",
+          title: "Title 2",
+          creator: "Mapper",
+          version: "Insane",
+          mods: ["HD", "DT"],
+          accuracy: 98.5,
+          count100: 10,
+          count50: 1,
+          countMiss: 2,
+          rank: "A",
+          score_time: new Date(1_700_000_002 * 1000).toISOString(),
+        },
+      ],
+      total_count: 3,
+      verified: false,
+    });
+    const all = await (await SELF.fetch("https://api.test/api/submissions/Synthetic?limit=500")).json<{ lost_scores: unknown[] }>();
+    expect(all.lost_scores).toHaveLength(3);
+    const missing = await SELF.fetch("https://api.test/api/submissions/Nobody");
+    expect(missing.status).toBe(404);
+    expect(await missing.json()).toEqual({ error: "not_found" });
+  });
+
+  it("finds a renamed player by an old name and by id", async () => {
+    await account(9, "NewName", ["OldName"]);
+    await scanFor(9, scanOf(9));
+    for (const identifier of ["NewName", "oldname", "9"]) {
+      const response = await SELF.fetch(`https://api.test/api/submissions/${identifier}`);
+      expect(response.status, identifier).toBe(200);
+      const body = await response.json<{ metadata: { user_identifier: string } }>();
+      expect(body.metadata.user_identifier).toBe("NewName");
+    }
+  });
+
+  it("lists the own scans for the site's cookie", async () => {
+    await account(7, "Synthetic");
+    const id = await scanFor(7, scanOf(7), { publish: false });
+    const cookie = `lost_scores_session=${await createSession(env.DB, 7, "web", nowS())}`;
+    const response = await SELF.fetch("https://api.test/api/user/submissions", { headers: { cookie } });
+    expect(response.status).toBe(200);
+    expect((await response.json<{ id: string; visibility: string }[]>()).map((item) => [item.id, item.visibility])).toEqual([[id, "private"]]);
+    expect((await SELF.fetch("https://api.test/api/user/submissions")).status).toBe(401);
+  });
+
+  it("opens one submission for anybody when public and for its owner when private", async () => {
+    await account(7, "Synthetic");
+    const id = await scanFor(7, scanOf(7), { publish: false });
+    const cookie = `lost_scores_session=${await createSession(env.DB, 7, "web", nowS())}`;
+    const stranger = `lost_scores_session=${await createSession(env.DB, 8, "web", nowS())}`;
+    const open = (headers: Record<string, string> = {}) => SELF.fetch(`https://api.test/api/submission/${id}`, { headers });
+    expect((await open()).status).toBe(404);
+    expect((await open({ cookie: stranger })).status).toBe(404);
+    const own = await open({ cookie });
+    expect(own.status).toBe(200);
+    expect((await own.json<{ total_count: number }>()).total_count).toBe(2);
+    await SELF.fetch(`https://api.test/api/v1/submissions/${id}/publish`, { method: "POST", headers: await bearer(7) });
+    expect((await open()).status).toBe(200);
+    await env.DB.prepare("UPDATE submissions SET status = 'hidden' WHERE id = ?").bind(id).run();
+    expect((await open()).status).toBe(404);
+    expect((await open({ cookie })).status).toBe(200);
+  });
+});

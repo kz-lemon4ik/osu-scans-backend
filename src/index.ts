@@ -4,6 +4,7 @@ import { accountOf, bearerOf } from "./auth";
 import { MAX_BODY, lookUp, mapsBody, parseMapsRequest, readLimited } from "./maps";
 import { callback, logout, preflight, redeem, startAppLogin, startLogin, whoAmI } from "./login";
 import { listOwn, removeOwn, setVisibility, submit } from "./submissions";
+import { one, ownForSite, pageOf, player, table } from "./hall";
 
 export { OsuGate } from "./gate";
 
@@ -128,6 +129,29 @@ export default {
         return submit(request, env, nowS);
       }
       return request.method === "GET" ? listOwn(request, env, nowS) : json({ error: "method_not_allowed" }, 405, { allow: "GET, POST" });
+    }
+    if (url.pathname === "/api/submissions/list") {
+      return request.method === "GET" ? table(env) : json({ error: "method_not_allowed" }, 405, { allow: "GET" });
+    }
+    if (url.pathname === "/api/user/submissions") {
+      return request.method === "GET" ? ownForSite(request, env, nowS) : json({ error: "method_not_allowed" }, 405, { allow: "GET" });
+    }
+    const single = url.pathname.match(/^\/api\/submission\/([A-Za-z0-9_-]{22})$/);
+    if (single) {
+      return request.method === "GET" ? one(request, env, nowS, single[1], pageOf(url)) : json({ error: "method_not_allowed" }, 405, { allow: "GET" });
+    }
+    const page = url.pathname.match(/^\/api\/submissions\/([^/]+)$/);
+    if (page) {
+      if (request.method !== "GET") {
+        return json({ error: "method_not_allowed" }, 405, { allow: "GET" });
+      }
+      let identifier: string;
+      try {
+        identifier = decodeURIComponent(page[1]);
+      } catch {
+        return json({ error: "not_found" }, 404);
+      }
+      return USERNAME.test(identifier) ? player(env, identifier, pageOf(url)) : json({ error: "not_found" }, 404);
     }
     const owned = url.pathname.match(/^\/api\/v1\/submissions\/([A-Za-z0-9_-]{22})(?:\/(publish|unpublish))?$/);
     if (owned) {

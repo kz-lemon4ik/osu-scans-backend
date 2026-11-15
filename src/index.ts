@@ -1,7 +1,7 @@
 import type { Env } from "./env";
 import type { GateAnswer } from "./gate";
 import { MAX_BODY, lookUp, mapsBody, parseMapsRequest, readLimited, sourceOf } from "./maps";
-import { callback, logout, poll, preflight, startAppLogin, startLogin, whoAmI } from "./login";
+import { callback, logout, preflight, redeem, startAppLogin, startLogin, whoAmI } from "./login";
 
 export { OsuGate } from "./gate";
 
@@ -91,7 +91,7 @@ export default {
     const url = new URL(request.url);
     const nowS = Math.floor(Date.now() / 1000);
     if (url.pathname === "/api/auth/web-login") {
-      return request.method === "GET" ? startLogin(env, "web", null, nowS) : json({ error: "method_not_allowed" }, 405, { allow: "GET" });
+      return request.method === "GET" ? startLogin(env, nowS) : json({ error: "method_not_allowed" }, 405, { allow: "GET" });
     }
     if (url.pathname === "/api/auth/callback") {
       return request.method === "GET" ? callback(request, env, nowS) : json({ error: "method_not_allowed" }, 405, { allow: "GET" });
@@ -99,8 +99,8 @@ export default {
     if (url.pathname === "/v1/auth/start") {
       return request.method === "GET" ? startAppLogin(request, env, nowS) : json({ error: "method_not_allowed" }, 405, { allow: "GET" });
     }
-    if (url.pathname === "/v1/auth/poll") {
-      return request.method === "POST" ? poll(request, env, nowS) : json({ error: "method_not_allowed" }, 405, { allow: "POST" });
+    if (url.pathname === "/v1/auth/token") {
+      return request.method === "POST" ? redeem(request, env, nowS) : json({ error: "method_not_allowed" }, 405, { allow: "POST" });
     }
     if (url.pathname === "/api/user/me") {
       if (request.method === "OPTIONS") {

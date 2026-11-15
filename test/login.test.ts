@@ -13,14 +13,25 @@ function osuWithProfile() {
   return fakeOsu((url) => (url.pathname === "/api/v2/me" ? Response.json(profile) : undefined));
 }
 
+const browser = new Map<string, string>();
+
+function remember(response: Response): string {
+  const state = new URL(response.headers.get("location") ?? "").searchParams.get("state") ?? "";
+  browser.set(state, (response.headers.get("set-cookie") ?? "").split(";")[0]);
+  return state;
+}
+
 async function startWeb(): Promise<string> {
   const response = await SELF.fetch("https://api.test/api/auth/web-login", { redirect: "manual" });
   expect(response.status).toBe(302);
-  return new URL(response.headers.get("location") ?? "").searchParams.get("state") ?? "";
+  return remember(response);
 }
 
-function callback(params: Record<string, string>): Promise<Response> {
-  return SELF.fetch(`https://api.test/api/auth/callback?${new URLSearchParams(params)}`, { redirect: "manual" });
+function callback(params: Record<string, string>, cookie = browser.get(params.state ?? "") ?? ""): Promise<Response> {
+  return SELF.fetch(`https://api.test/api/auth/callback?${new URLSearchParams(params)}`, {
+    redirect: "manual",
+    headers: cookie ? { cookie } : {},
+  });
 }
 
 function back(response: Response): Record<string, string> {
@@ -31,7 +42,8 @@ function back(response: Response): Record<string, string> {
 
 async function loggedIn(): Promise<string> {
   const response = await callback({ code: "good", state: await startWeb() });
-  return (response.headers.get("set-cookie") ?? "").split(";")[0];
+  const session = (response.headers.get("set-cookie") ?? "").split(", ").find((cookie) => cookie.startsWith("lost_scores_session="));
+  return (session ?? "").split(";")[0];
 }
 
 describe("site login", () => {
@@ -53,7 +65,7 @@ describe("site login", () => {
     expect(response.status).toBe(302);
     expect(back(response)).toEqual({ source: "web", username: "Synthetic", user_id: "7" });
     expect(response.headers.get("set-cookie")).toMatch(
-      /^lost_scores_session=[A-Za-z0-9_-]{43}; HttpOnly; Secure; SameSite=Lax; Path=\/; Max-Age=7776000$/,
+      /lost_scores_session=[A-Za-z0-9_-]{43}; HttpOnly; Secure; SameSite=Lax; Path=\/; Max-Age=7776000/,
     );
     const exchange = osu.calls.find((call) => call.url.pathname === "/oauth/token");
     expect(exchange?.body).toContain("grant_type=authorization_code");
@@ -67,7 +79,7 @@ describe("site login", () => {
     osu = osuWithProfile();
     const unknown = await callback({ code: "good", state: "unknown" });
     expect(back(unknown)).toEqual({ error: "login_expired" });
-    expect(unknown.headers.get("set-cookie")).toBeNull();
+    expect(unknown.headers.get("set-cookie") ?? "").not.toContain("lost_scores_session=");
     const state = await startWeb();
     await callback({ code: "good", state });
     expect(back(await callback({ code: "good", state }))).toEqual({ error: "login_expired" });
@@ -80,7 +92,7 @@ describe("site login", () => {
     osu = osuWithProfile();
     const response = await callback({ error: "access_denied", state: await startWeb() });
     expect(back(response)).toEqual({ error: "access_denied" });
-    expect(response.headers.get("set-cookie")).toBeNull();
+    expect(response.headers.get("set-cookie") ?? "").not.toContain("lost_scores_session=");
     expect(osu.calls).toHaveLength(0);
   });
 
@@ -88,7 +100,7 @@ describe("site login", () => {
     osu = osuWithProfile();
     const response = await callback({ code: "bad", state: await startWeb() });
     expect(back(response)).toEqual({ error: "osu_refused" });
-    expect(response.headers.get("set-cookie")).toBeNull();
+    expect(response.headers.get("set-cookie") ?? "").not.toContain("lost_scores_session=");
   });
 
   it("answers me with the cookie and lets only the site read it", async () => {
@@ -119,6 +131,23 @@ describe("site login", () => {
     expect((await SELF.fetch("https://api.test/api/user/me", { headers: { cookie } })).status).toBe(401);
   });
 
+  it("binds the login to the browser that started it", async () => {
+    osu = osuWithProfile();
+    const start = await SELF.fetch("https://api.test/api/auth/web-login", { redirect: "manual" });
+    expect(start.headers.get("set-cookie")).toMatch(
+      /^lost_scores_login=[A-Za-z0-9_-]{43}; HttpOnly; Secure; SameSite=Lax; Path=\/api\/auth\/callback; Max-Age=600$/,
+    );
+    const state = remember(start);
+    const stranger = await callback({ code: "good", state }, "");
+    expect(back(stranger)).toEqual({ error: "login_expired" });
+    expect(stranger.headers.get("set-cookie") ?? "").not.toContain("lost_scores_session=");
+    const other = await callback({ code: "good", state }, `lost_scores_login=${"x".repeat(43)}`);
+    expect(back(other)).toEqual({ error: "login_expired" });
+    const own = await callback({ code: "good", state });
+    expect(back(own)).toEqual({ source: "web", username: "Synthetic", user_id: "7" });
+    expect(own.headers.get("set-cookie")).toContain("lost_scores_login=; HttpOnly; Secure; SameSite=Lax; Path=/api/auth/callback; Max-Age=0");
+  });
+
   it("cleans old pending logins when a new one starts", async () => {
     const old = await startWeb();
     await env.DB.prepare("UPDATE logins SET created_at = created_at - 601 WHERE state = ?").bind(old).run();
@@ -129,65 +158,98 @@ describe("site login", () => {
 });
 
 const VERIFIER = "a".repeat(64);
+const PORT = 53682;
 
-async function startApp(verifier = VERIFIER): Promise<string> {
-  const response = await SELF.fetch(`https://api.test/v1/auth/start?challenge=${await sha256Hex(verifier)}`, {
+async function startApp(verifier = VERIFIER, port = PORT): Promise<string> {
+  const response = await SELF.fetch(`https://api.test/v1/auth/start?challenge=${await sha256Hex(verifier)}&port=${port}`, {
     redirect: "manual",
   });
   expect(response.status).toBe(302);
-  return new URL(response.headers.get("location") ?? "").searchParams.get("state") ?? "";
+  return remember(response);
 }
 
-function poll(verifier: unknown): Promise<Response> {
-  return SELF.fetch("https://api.test/v1/auth/poll", { method: "POST", body: JSON.stringify({ verifier }) });
+function toApp(response: Response): Record<string, string> {
+  expect(response.status).toBe(302);
+  const location = new URL(response.headers.get("location") ?? "");
+  expect(location.origin + location.pathname).toBe(`http://127.0.0.1:${PORT}/`);
+  return Object.fromEntries(location.searchParams);
+}
+
+function redeem(body: unknown): Promise<Response> {
+  return SELF.fetch("https://api.test/v1/auth/token", { method: "POST", body: typeof body === "string" ? body : JSON.stringify(body) });
 }
 
 describe("app login", () => {
-  it("gives the app its session once after the callback", async () => {
+  it("hands the app a one-time code on its own computer and the session for code and verifier", async () => {
     osu = osuWithProfile();
-    const page = await callback({ code: "good", state: await startApp() });
-    expect(back(page)).toEqual({ source: "desktop", username: "Synthetic", user_id: "7" });
-    expect(page.headers.get("set-cookie")).toBeNull();
-    const done = await poll(VERIFIER);
+    const state = await startApp();
+    const page = await callback({ code: "good", state });
+    expect(page.headers.get("set-cookie") ?? "").not.toContain("lost_scores_session=");
+    const { code } = toApp(page);
+    expect(code).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(back(await callback({ code: "good", state }))).toEqual({ error: "login_expired" });
+    const done = await redeem({ code, verifier: VERIFIER });
     expect(done.status).toBe(200);
     const body = await done.json<{ token: string; osu_id: number; username: string }>();
     expect(body).toEqual({ token: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/), osu_id: 7, username: "Synthetic" });
     const me = await SELF.fetch("https://api.test/api/user/me", { headers: { authorization: `Bearer ${body.token}` } });
     expect(me.status).toBe(200);
-    expect((await poll(VERIFIER)).status).toBe(410);
+    expect((await redeem({ code, verifier: VERIFIER })).status).toBe(410);
   });
 
-  it("gives nothing for a wrong verifier", async () => {
+  it("gives nothing for the right code with another verifier", async () => {
     osu = osuWithProfile();
-    await callback({ code: "good", state: await startApp() });
-    const wrong = await poll("b".repeat(64));
+    const { code } = toApp(await callback({ code: "good", state: await startApp() }));
+    const wrong = await redeem({ code, verifier: "b".repeat(64) });
     expect(wrong.status).toBe(410);
     expect(await wrong.json()).toEqual({ error: "login_expired" });
-    expect((await poll(VERIFIER)).status).toBe(200);
+    expect((await redeem({ code, verifier: VERIFIER })).status).toBe(410);
   });
 
-  it("says pending with retry_after before the callback", async () => {
-    await startApp();
-    const pending = await poll(VERIFIER);
-    expect(pending.status).toBe(202);
-    expect(await pending.json()).toEqual({ status: "pending", retry_after: 2 });
+  it("gives the app nothing when someone else's browser finishes its login", async () => {
+    osu = osuWithProfile();
+    const state = await startApp();
+    const stranger = await callback({ code: "good", state }, "");
+    expect(back(stranger)).toEqual({ error: "login_expired" });
+    expect(osu.calls).toHaveLength(0);
+  });
+
+  it("tells the waiting app when the login fails on osu!", async () => {
+    osu = osuWithProfile();
+    expect(toApp(await callback({ error: "access_denied", state: await startApp() }))).toEqual({ error: "access_denied" });
+    expect(toApp(await callback({ code: "bad", state: await startApp() }))).toEqual({ error: "osu_refused" });
   });
 
   it("expires an app login after ten minutes", async () => {
     osu = osuWithProfile();
     const state = await startApp();
-    await env.DB.prepare("UPDATE logins SET created_at = created_at - 601 WHERE state = ?").bind(state).run();
-    expect(await (await poll(VERIFIER)).json()).toEqual({ error: "login_expired" });
-    expect(back(await callback({ code: "good", state }))).toEqual({ error: "login_expired" });
+    const { code } = toApp(await callback({ code: "good", state }));
+    await env.DB.prepare("UPDATE logins SET created_at = created_at - 601").run();
+    expect(await (await redeem({ code, verifier: VERIFIER })).json()).toEqual({ error: "login_expired" });
   });
 
-  it("rejects a bad challenge or poll body", async () => {
-    for (const query of ["", "?challenge=xyz", `?challenge=${"A".repeat(64)}`]) {
-      expect((await SELF.fetch(`https://api.test/v1/auth/start${query}`, { redirect: "manual" })).status).toBe(400);
+  it("rejects a bad start or token request", async () => {
+    const challenge = await sha256Hex(VERIFIER);
+    for (const query of [
+      "",
+      `?challenge=${challenge}`,
+      `?challenge=xyz&port=${PORT}`,
+      `?challenge=${"A".repeat(64)}&port=${PORT}`,
+      `?challenge=${challenge}&port=80`,
+      `?challenge=${challenge}&port=70000`,
+      `?challenge=${challenge}&port=1e4`,
+    ]) {
+      expect((await SELF.fetch(`https://api.test/v1/auth/start${query}`, { redirect: "manual" })).status, query).toBe(400);
     }
-    for (const body of ["not json", "{}", JSON.stringify({ verifier: "short" }), JSON.stringify({ verifier: 5 })]) {
-      expect((await SELF.fetch("https://api.test/v1/auth/poll", { method: "POST", body })).status).toBe(400);
+    for (const body of [
+      "not json",
+      "{}",
+      { code: "x".repeat(43), verifier: "short" },
+      { code: 5, verifier: VERIFIER },
+      `${JSON.stringify({ code: "x".repeat(43), verifier: VERIFIER })}${" ".repeat(2000)}`,
+    ]) {
+      expect((await redeem(body)).status).toBe(400);
     }
-    expect((await SELF.fetch("https://api.test/v1/auth/poll")).status).toBe(405);
+    expect((await SELF.fetch("https://api.test/v1/auth/token")).status).toBe(405);
   });
 });

@@ -19,7 +19,10 @@ CREATE INDEX sessions_osu_id ON sessions (osu_id);
 CREATE TABLE logins (
   state TEXT PRIMARY KEY,
   kind TEXT NOT NULL,
-  challenge TEXT UNIQUE,
+  browser TEXT NOT NULL,
+  challenge TEXT,
+  port INTEGER,
+  code TEXT UNIQUE,
   osu_id INTEGER,
   username TEXT,
   created_at INTEGER NOT NULL

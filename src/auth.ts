@@ -34,18 +34,22 @@ export async function createSession(db: D1Database, osuId: number, kind: "app" |
   return token;
 }
 
+export function cookieOf(request: Request, name: string): string | null {
+  for (const part of (request.headers.get("cookie") ?? "").split(";")) {
+    const [key, ...value] = part.trim().split("=");
+    if (key === name) {
+      return value.join("=") || null;
+    }
+  }
+  return null;
+}
+
 function tokenOf(request: Request): string | null {
   const header = request.headers.get("authorization") ?? "";
   if (header.startsWith("Bearer ")) {
     return header.slice(7).trim() || null;
   }
-  for (const part of (request.headers.get("cookie") ?? "").split(";")) {
-    const [name, ...value] = part.trim().split("=");
-    if (name === COOKIE) {
-      return value.join("=") || null;
-    }
-  }
-  return null;
+  return cookieOf(request, COOKIE);
 }
 
 export async function sessionOf(request: Request, db: D1Database, nowS: number): Promise<number | null> {

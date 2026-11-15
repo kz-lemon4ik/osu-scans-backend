@@ -6,7 +6,6 @@ const TABLE_SIZE = 100;
 const PAGE = 50;
 const MAX_PAGE = 100;
 const SHOWN = "s.visibility = 'public' AND s.status IN ('unverified', 'verified')";
-const PAYING = new Set(["ranked", "approved"]);
 
 interface Row {
   id: string;
@@ -19,6 +18,7 @@ interface Row {
   potential_pp: number | null;
   lost_pp: number | null;
   global_rank: number | null;
+  lost_total: number;
   lost_ranked: number;
 }
 
@@ -44,9 +44,9 @@ function rowOf(value: unknown): Record<string, unknown> | null {
   return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
 }
 
-function paying(scan: SavedScan): Record<string, unknown>[] {
+function rowsOf(scan: SavedScan): Record<string, unknown>[] {
   const rows = Array.isArray(scan.lost) ? scan.lost.map(rowOf) : [];
-  return rows.filter((row): row is Record<string, unknown> => row !== null && PAYING.has(String(row.status)));
+  return rows.filter((row): row is Record<string, unknown> => row !== null);
 }
 
 export function pageOf(url: URL): Page {
@@ -94,16 +94,18 @@ function lostScore(row: Record<string, unknown>): Record<string, unknown> {
     count50: numberOr(hits.n50),
     countMiss: numberOr(hits.misses),
     rank: textOr(row.grade),
+    status: textOr(row.status),
     score_time: iso(row.unix_time),
   };
 }
 
 function detail(row: Row, scan: SavedScan, page: Page): Record<string, unknown> {
-  const shownRows = paying(scan);
+  const shownRows = rowsOf(scan);
   return {
     metadata: { analysis_timestamp: iso(row.made_at), user_identifier: row.username },
     summary_stats: {
       lost_scores_found: row.lost_ranked,
+      lost_scores_total: row.lost_total,
       current_pp: row.current_pp,
       potential_pp: row.potential_pp,
       delta_pp: row.lost_pp,
@@ -115,7 +117,7 @@ function detail(row: Row, scan: SavedScan, page: Page): Record<string, unknown> 
   };
 }
 
-const ROW = "SELECT s.id, s.osu_id, a.username, s.made_at, s.visibility, s.status, s.current_pp, s.potential_pp, s.lost_pp, s.global_rank, s.lost_ranked FROM submissions s JOIN accounts a ON a.osu_id = s.osu_id";
+const ROW = "SELECT s.id, s.osu_id, a.username, s.made_at, s.visibility, s.status, s.current_pp, s.potential_pp, s.lost_pp, s.global_rank, s.lost_total, s.lost_ranked FROM submissions s JOIN accounts a ON a.osu_id = s.osu_id";
 
 async function accountOfIdentifier(db: D1Database, identifier: string): Promise<number | null> {
   const byName = await db.prepare("SELECT osu_id FROM accounts WHERE username = ? COLLATE NOCASE").bind(identifier).first<{ osu_id: number }>();

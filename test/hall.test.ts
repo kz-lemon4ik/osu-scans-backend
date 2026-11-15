@@ -101,6 +101,7 @@ describe("hall of fame", () => {
       metadata: { analysis_timestamp: new Date(1_790_000_000 * 1000).toISOString(), user_identifier: "Synthetic" },
       summary_stats: {
         lost_scores_found: 3,
+        lost_scores_total: 3,
         current_pp: 1000,
         potential_pp: 1054.5,
         delta_pp: 54.5,
@@ -121,6 +122,7 @@ describe("hall of fame", () => {
           count50: 1,
           countMiss: 2,
           rank: "A",
+          status: "ranked",
           score_time: new Date(1_700_000_002 * 1000).toISOString(),
         },
       ],
@@ -198,19 +200,34 @@ describe("odd stored data", () => {
     expect(page.total_count).toBe(2);
   });
 
-  it("a player page lists only the lost plays that give pp", async () => {
+  it("a player page shows every lost play with its map status", async () => {
     await account(7, "Synthetic");
     await scanFor(
       7,
       scanOf(7, {
-        lost: [lostRow(1), { ...lostRow(2), status: "loved" }, { ...lostRow(3), status: "approved" }],
-        lost_total: 3,
+        lost: [
+          lostRow(1),
+          { ...lostRow(2), status: "loved" },
+          { ...lostRow(3), status: "approved" },
+          { ...lostRow(4), status: "graveyard" },
+        ],
+        lost_total: 4,
         lost_ranked: 2,
       }),
     );
     const response = await SELF.fetch("https://api.test/api/submissions/Synthetic");
-    const page = await response.json<{ lost_scores: { beatmap_id: number }[]; total_count: number }>();
-    expect(page.lost_scores.map((score) => score.beatmap_id)).toEqual([1, 3]);
-    expect(page.total_count).toBe(2);
+    const page = await response.json<{
+      summary_stats: { lost_scores_found: number; lost_scores_total: number };
+      lost_scores: { beatmap_id: number; status: string }[];
+      total_count: number;
+    }>();
+    expect(page.lost_scores.map((score) => [score.beatmap_id, score.status])).toEqual([
+      [1, "ranked"],
+      [2, "loved"],
+      [3, "approved"],
+      [4, "graveyard"],
+    ]);
+    expect(page.total_count).toBe(4);
+    expect(page.summary_stats).toMatchObject({ lost_scores_found: 2, lost_scores_total: 4 });
   });
 });

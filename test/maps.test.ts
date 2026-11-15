@@ -182,7 +182,8 @@ describe("maps", () => {
     await ask("10.0.0.1", [31]);
     await runInDurableObject(gate(), async (_: OsuGate, state) => {
       const at = Date.now();
-      await state.storage.put("calls", Array.from({ length: 36 }, (_, i) => at - 1000 + i));
+      const mapsLimit = Number(env.OSU_RATE_PER_MINUTE) - 5;
+      await state.storage.put("calls", Array.from({ length: mapsLimit + 1 }, (_, i) => at - 1000 + i));
       await state.storage.put("token", { value: "t1", expiresAt: at + 86_400_000 });
     });
     await runDurableObjectAlarm(gate());
@@ -254,6 +255,6 @@ describe("maps", () => {
     await ask("10.0.0.1", range(1, 60));
     await ask("10.0.0.2", [100]);
     const status = await (await SELF.fetch("https://api.test/v1/status")).json();
-    expect(status).toEqual({ queue: { maps: 61, scans: 2 }, rate_per_minute: 40 });
+    expect(status).toEqual({ queue: { maps: 61, scans: 2 }, rate_per_minute: 60 });
   });
 });

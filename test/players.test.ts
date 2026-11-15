@@ -93,7 +93,10 @@ describe("player data", () => {
     osu = fakeOsu(() => Response.json(user));
     await runInDurableObject(gate(), async (_: OsuGate, state) => {
       const now = Date.now();
-      await state.storage.put("calls", Array.from({ length: 40 }, (_, i) => now - 1000 + i));
+      await state.storage.put(
+        "calls",
+        Array.from({ length: Number(env.OSU_RATE_PER_MINUTE) }, (_, i) => now - 1000 + i),
+      );
     });
     const response = await SELF.fetch("https://api.test/v1/osu/users/3/osu?key=id");
     expect(response.status).toBe(429);

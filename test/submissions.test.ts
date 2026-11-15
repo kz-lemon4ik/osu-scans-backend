@@ -90,6 +90,16 @@ describe("submissions", () => {
     expect((await submit(headers, sent(scanOf(7, { made_at: 1_800_000_100 })))).status).toBe(201);
   });
 
+  it("lets only one of several scans sent at once through", async () => {
+    const headers = await bearer(7);
+    const answers = await Promise.all(
+      [1_800_000_000, 1_800_000_100, 1_800_000_200].map((made) => submit(headers, sent(scanOf(7, { made_at: made })))),
+    );
+    expect(answers.map((answer) => answer.status).sort()).toEqual([201, 429, 429]);
+    expect(await rows()).toBe(1);
+    expect(await stored()).toBe(1);
+  });
+
   it("rejects bad or huge bodies", async () => {
     const headers = await bearer(7);
     const bad: unknown[] = [

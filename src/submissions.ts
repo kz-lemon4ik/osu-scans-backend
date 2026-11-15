@@ -142,43 +142,50 @@ export async function submit(request: Request, env: Env, nowS: number): Promise<
   if (same) {
     return json(same);
   }
-  const last = await env.DB.prepare("SELECT MAX(created_at) AS at FROM submissions WHERE osu_id = ?")
-    .bind(osuId)
-    .first<{ at: number | null }>();
-  const lastAt = last?.at ?? null;
-  if (lastAt !== null && nowS - lastAt < HOUR_S) {
-    return json({ error: "one_per_hour", retry_after: HOUR_S - (nowS - lastAt) }, 429);
-  }
   const id = randomToken(ID_BYTES);
-  await env.SUBMISSIONS.put(keyOf(id), await gzip(scanText), { httpMetadata: { contentType: "application/gzip" } });
   const potential = sent.scan.potential ?? null;
-  try {
-    await env.DB.prepare(
-      "INSERT INTO submissions (id, osu_id, created_at, made_at, visibility, status, current_pp, potential_pp, lost_pp, global_rank, lost_total, lost_ranked, app, formula, data_hash, size) VALUES (?, ?, ?, ?, 'private', 'unverified', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+  const inserted = await env.DB.prepare(
+    "INSERT INTO submissions (id, osu_id, created_at, made_at, visibility, status, current_pp, potential_pp, lost_pp, global_rank, lost_total, lost_ranked, app, formula, data_hash, size) SELECT ?, ?, ?, ?, 'private', 'unverified', ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM submissions WHERE osu_id = ? AND created_at > ?)",
+  )
+    .bind(
+      id,
+      osuId,
+      nowS,
+      sent.scan.made_at,
+      potential?.current_pp ?? null,
+      potential?.potential_pp ?? null,
+      potential ? potential.potential_pp - potential.current_pp : null,
+      potential?.global_rank ?? null,
+      sent.scan.lost_total,
+      sent.scan.lost_ranked,
+      sent.app,
+      sent.formula,
+      hash,
+      new TextEncoder().encode(scanText).byteLength,
+      osuId,
+      nowS - HOUR_S,
     )
-      .bind(
-        id,
-        osuId,
-        nowS,
-        sent.scan.made_at,
-        potential?.current_pp ?? null,
-        potential?.potential_pp ?? null,
-        potential ? potential.potential_pp - potential.current_pp : null,
-        potential?.global_rank ?? null,
-        sent.scan.lost_total,
-        sent.scan.lost_ranked,
-        sent.app,
-        sent.formula,
-        hash,
-        new TextEncoder().encode(scanText).byteLength,
-      )
-      .run();
-  } catch (error) {
-    await env.SUBMISSIONS.delete(keyOf(id));
+    .run()
+    .catch((error: unknown) => {
+      if (String(error).includes("UNIQUE constraint failed")) {
+        return null;
+      }
+      throw error;
+    });
+  if (!inserted?.meta.changes) {
     const raced = await sameScan(env.DB, osuId, hash);
     if (raced) {
       return json(raced);
     }
+    const last = await env.DB.prepare("SELECT MAX(created_at) AS at FROM submissions WHERE osu_id = ?")
+      .bind(osuId)
+      .first<{ at: number | null }>();
+    return json({ error: "one_per_hour", retry_after: Math.max(1, HOUR_S - (nowS - (last?.at ?? nowS))) }, 429);
+  }
+  try {
+    await env.SUBMISSIONS.put(keyOf(id), await gzip(scanText), { httpMetadata: { contentType: "application/gzip" } });
+  } catch (error) {
+    await env.DB.prepare("DELETE FROM submissions WHERE id = ?").bind(id).run();
     throw error;
   }
   return json({ id, visibility: "private", status: "unverified" }, 201);

@@ -12,6 +12,7 @@ export default defineConfig(async () => {
             TEST_MIGRATIONS: migrations,
             OSU_CLIENT_ID: "1",
             OSU_CLIENT_SECRET: "test",
+            ACCOUNT_CEILING: "10",
             SITE_URL: "https://site.test",
             OSU_REDIRECT_URI: "https://api.test/api/auth/callback",
           },

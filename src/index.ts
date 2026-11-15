@@ -1,6 +1,7 @@
 import type { Env } from "./env";
 import type { GateAnswer } from "./gate";
-import { MAX_BODY, lookUp, mapsBody, parseMapsRequest, readLimited, sourceOf } from "./maps";
+import { accountOf, bearerOf } from "./auth";
+import { MAX_BODY, lookUp, mapsBody, parseMapsRequest, readLimited } from "./maps";
 import { callback, logout, preflight, redeem, startAppLogin, startLogin, whoAmI } from "./login";
 
 export { OsuGate } from "./gate";
@@ -66,7 +67,7 @@ function answer(result: GateAnswer): Response {
   }
 }
 
-async function maps(request: Request, env: Env, gate: DurableObjectStub<import("./gate").OsuGate>): Promise<Response> {
+async function maps(request: Request, env: Env, gate: DurableObjectStub<import("./gate").OsuGate>, source: string): Promise<Response> {
   const text = await readLimited(request, MAX_BODY);
   const parsed = text === null ? null : parseMapsRequest(text);
   if (!parsed) {
@@ -77,13 +78,22 @@ async function maps(request: Request, env: Env, gate: DurableObjectStub<import("
   lookup.missingMd5s.push(...parsed.oddMd5s);
   let retryAfter: number | null = null;
   if (lookup.pendingIds.length > 0 || lookup.pendingMd5s.length > 0) {
-    const queued = await gate.enqueue(await sourceOf(request), lookup.pendingIds, lookup.pendingMd5s);
+    const queued = await gate.enqueue(source, lookup.pendingIds, lookup.pendingMd5s);
     if (queued.kind === "busy_today") {
       return json({ error: "busy_today" }, 503);
     }
     retryAfter = queued.retryAfter;
   }
   return new Response(mapsBody(lookup, retryAfter), { headers: { "content-type": "application/json" } });
+}
+
+async function accountSource(request: Request, env: Env, nowS: number): Promise<string | null> {
+  const osuId = await accountOf(bearerOf(request), env.DB, nowS);
+  return osuId === null ? null : `acct:${osuId}`;
+}
+
+function loginRequired(): Response {
+  return json({ error: "login_required" }, 401);
 }
 
 export default {
@@ -125,7 +135,8 @@ export default {
       if (request.method !== "POST") {
         return json({ error: "method_not_allowed" }, 405, { allow: "POST" });
       }
-      return maps(request, env, gate);
+      const source = await accountSource(request, env, nowS);
+      return source === null ? loginRequired() : maps(request, env, gate, source);
     }
     const route = playerRoute(url);
     if (route.kind === "none") {
@@ -134,9 +145,13 @@ export default {
     if (request.method !== "GET") {
       return json({ error: "method_not_allowed" }, 405, { allow: "GET" });
     }
+    const source = await accountSource(request, env, nowS);
+    if (source === null) {
+      return loginRequired();
+    }
     if (route.kind === "bad") {
       return json({ error: "bad_request" }, 400);
     }
-    return answer(await gate.player(route.path));
+    return answer(await gate.player(route.path, source));
   },
 } satisfies ExportedHandler<Env>;

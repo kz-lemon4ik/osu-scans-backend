@@ -1,4 +1,6 @@
+import { env } from "cloudflare:test";
 import { vi } from "vitest";
+import { createSession } from "../src/auth";
 
 export interface OsuCall {
   url: URL;
@@ -46,3 +48,7 @@ export function fakeOsu(route: OsuRoute) {
 }
 
 export const user = { id: 7, username: "Synthetic", statistics: { pp: 1234.5 } };
+
+export async function bearer(osuId: number): Promise<Record<string, string>> {
+  return { authorization: `Bearer ${await createSession(env.DB, osuId, "app", Math.floor(Date.now() / 1000))}` };
+}

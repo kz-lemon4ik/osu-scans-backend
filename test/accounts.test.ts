@@ -1,0 +1,58 @@
+import { SELF, env } from "cloudflare:test";
+import { afterEach, describe, expect, it } from "vitest";
+import { createSession } from "../src/auth";
+import { bearer, fakeOsu, user } from "./helpers";
+
+let osu: ReturnType<typeof fakeOsu>;
+
+afterEach(() => osu?.restore());
+
+const nowS = () => Math.floor(Date.now() / 1000);
+
+function maps(headers: Record<string, string>): Promise<Response> {
+  return SELF.fetch("https://api.test/v1/maps", { method: "POST", headers, body: JSON.stringify({ ids: [1], md5s: [] }) });
+}
+
+function player(headers: Record<string, string>): Promise<Response> {
+  return SELF.fetch("https://api.test/v1/osu/users/7/osu?key=id", { headers });
+}
+
+describe("accounts", () => {
+  it("serves maps and player data only with a bearer session", async () => {
+    osu = fakeOsu(() => Response.json(user));
+    const web = await createSession(env.DB, 7, "web", nowS());
+    const strangers: Record<string, string>[] = [{}, { authorization: "Bearer unknown" }, { cookie: `lost_scores_session=${web}` }];
+    for (const headers of strangers) {
+      for (const response of [await maps(headers), await player(headers)]) {
+        expect(response.status).toBe(401);
+        expect(await response.json()).toEqual({ error: "login_required" });
+      }
+    }
+    expect(osu.calls).toHaveLength(0);
+    const status = await (await SELF.fetch("https://api.test/v1/status")).json<{ queue: { maps: number } }>();
+    expect(status.queue.maps).toBe(0);
+  });
+
+  it("asks an expired session to log in again", async () => {
+    osu = fakeOsu(() => Response.json(user));
+    const headers = await bearer(7);
+    expect((await player(headers)).status).toBe(200);
+    await env.DB.prepare("UPDATE sessions SET expires_at = ?").bind(nowS() - 1).run();
+    const expired = await player(headers);
+    expect(expired.status).toBe(401);
+    expect(await expired.json()).toEqual({ error: "login_required" });
+  });
+
+  it("stops one account over its daily count while others go on", async () => {
+    osu = fakeOsu(() => Response.json(user));
+    const heavy = await bearer(1);
+    for (let i = 0; i < Number(env.ACCOUNT_CEILING); i++) {
+      expect((await player(heavy)).status).toBe(200);
+    }
+    const over = await player(heavy);
+    expect(over.status).toBe(503);
+    expect(await over.json()).toEqual({ error: "busy_today" });
+    expect((await maps(heavy)).status).toBe(503);
+    expect((await player(await bearer(2))).status).toBe(200);
+  });
+});

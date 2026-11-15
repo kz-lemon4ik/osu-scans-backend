@@ -44,16 +44,20 @@ export function cookieOf(request: Request, name: string): string | null {
   return null;
 }
 
-function tokenOf(request: Request): string | null {
+export function bearerOf(request: Request): string | null {
   const header = request.headers.get("authorization") ?? "";
-  if (header.startsWith("Bearer ")) {
-    return header.slice(7).trim() || null;
-  }
-  return cookieOf(request, COOKIE);
+  return header.startsWith("Bearer ") ? header.slice(7).trim() || null : null;
 }
 
-export async function sessionOf(request: Request, db: D1Database, nowS: number): Promise<number | null> {
-  const token = tokenOf(request);
+function tokenOf(request: Request): string | null {
+  return bearerOf(request) ?? cookieOf(request, COOKIE);
+}
+
+export function sessionOf(request: Request, db: D1Database, nowS: number): Promise<number | null> {
+  return accountOf(tokenOf(request), db, nowS);
+}
+
+export async function accountOf(token: string | null, db: D1Database, nowS: number): Promise<number | null> {
   if (!token) {
     return null;
   }

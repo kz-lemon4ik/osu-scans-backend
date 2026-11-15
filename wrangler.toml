@@ -6,6 +6,7 @@ workers_dev = false
 [vars]
 OSU_RATE_PER_MINUTE = "60"
 DAILY_CEILING = "60000"
+ACCOUNT_CEILING = "5000"
 SITE_URL = "https://lost.lemon4ik.kz"
 OSU_REDIRECT_URI = "https://api.lemon4ik.kz/api/auth/callback"
 

@@ -2,25 +2,28 @@ import { describe, expect, it } from "vitest";
 import { backoff, limits } from "../src/gate";
 import type { Env } from "../src/env";
 
-function env(rate: string | undefined, ceiling: string | undefined): Env {
-  return { OSU_RATE_PER_MINUTE: rate, DAILY_CEILING: ceiling } as unknown as Env;
+function env(rate: string | undefined, ceiling: string | undefined, account: string | undefined): Env {
+  return { OSU_RATE_PER_MINUTE: rate, DAILY_CEILING: ceiling, ACCOUNT_CEILING: account } as unknown as Env;
 }
 
 describe("limits", () => {
-  it("reads the rate and the daily ceiling", () => {
-    expect(limits(env("60", "60000"))).toEqual({ rate: 60, ceiling: 60000 });
+  it("reads the rate and the daily ceilings", () => {
+    expect(limits(env("60", "60000", "5000"))).toEqual({ rate: 60, ceiling: 60000, accountCeiling: 5000 });
   });
 
   it("refuses to run without valid limits", () => {
-    for (const [rate, ceiling] of [
-      [undefined, "60000"],
-      ["60", undefined],
-      ["abc", "60000"],
-      ["61", "60000"],
-      ["5", "60000"],
-      ["60", "0"],
+    for (const [rate, ceiling, account] of [
+      [undefined, "60000", "5000"],
+      ["60", undefined, "5000"],
+      ["abc", "60000", "5000"],
+      ["61", "60000", "5000"],
+      ["5", "60000", "5000"],
+      ["60", "0", "5000"],
+      ["60", "60000", undefined],
+      ["60", "60000", "0"],
+      ["60", "60000", "1.5"],
     ]) {
-      expect(() => limits(env(rate, ceiling)), `${rate} ${ceiling}`).toThrow();
+      expect(() => limits(env(rate, ceiling, account)), `${rate} ${ceiling} ${account}`).toThrow();
     }
   });
 });

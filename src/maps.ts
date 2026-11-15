@@ -100,31 +100,6 @@ export async function readLimited(request: Request, limit: number): Promise<stri
   return new TextDecoder().decode(all);
 }
 
-export function networkOf(address: string): string {
-  if (!address.includes(":")) {
-    return address;
-  }
-  const lower = address.toLowerCase();
-  const mapped = lower.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
-  if (mapped) {
-    return mapped[1];
-  }
-  const [head, tail = ""] = lower.split("::");
-  const left = head ? head.split(":") : [];
-  const right = lower.includes("::") && tail ? tail.split(":") : [];
-  const groups = lower.includes("::") ? [...left, ...Array(8 - left.length - right.length).fill("0"), ...right] : left;
-  return groups
-    .slice(0, 4)
-    .map((group) => String(Number.parseInt(group || "0", 16).toString(16)))
-    .join(":");
-}
-
-export async function sourceOf(request: Request): Promise<string> {
-  const address = networkOf(request.headers.get("cf-connecting-ip") ?? "local");
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`lost-scores:${address}`));
-  return [...new Uint8Array(digest).slice(0, 8)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-}
-
 function chunks<T>(items: T[], size: number): T[][] {
   const out: T[][] = [];
   for (let i = 0; i < items.length; i += size) {

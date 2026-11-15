@@ -54,16 +54,20 @@ const QUEUE_CAP = 50_000;
 const DAY_FLUSH = 100;
 const MD5 = /^[0-9a-f]{32}$/;
 
-export function limits(env: Env): { rate: number; ceiling: number } {
+export function limits(env: Env): { rate: number; ceiling: number; accountCeiling: number } {
   const rate = Number(env.OSU_RATE_PER_MINUTE);
   const ceiling = Number(env.DAILY_CEILING);
+  const accountCeiling = Number(env.ACCOUNT_CEILING);
   if (!Number.isInteger(rate) || rate <= PLAYER_HEADROOM || rate > 60) {
     throw new Error("OSU_RATE_PER_MINUTE must be a whole number from 6 to 60");
   }
   if (!Number.isInteger(ceiling) || ceiling < 1) {
     throw new Error("DAILY_CEILING must be a whole number above 0");
   }
-  return { rate, ceiling };
+  if (!Number.isInteger(accountCeiling) || accountCeiling < 1) {
+    throw new Error("ACCOUNT_CEILING must be a whole number above 0");
+  }
+  return { rate, ceiling, accountCeiling };
 }
 
 export function backoff(tries: number): number {
@@ -80,6 +84,7 @@ export class OsuGate extends DurableObject<Env> {
   private calls: number[] = [];
   private day: Day = { date: "", count: 0 };
   private unsaved = 0;
+  private usedToday = new Map<string, number>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -98,8 +103,8 @@ export class OsuGate extends DurableObject<Env> {
   }
 
   async enqueue(source: string, ids: number[], md5s: string[]): Promise<EnqueueAnswer> {
-    const { rate, ceiling } = limits(this.env);
-    const admitted = this.admit(ceiling);
+    const { rate, ceiling, accountCeiling } = limits(this.env);
+    const admitted = this.admit(source, ceiling, accountCeiling);
     await this.saveDay();
     if (!admitted) {
       return { kind: "busy_today" };
@@ -196,9 +201,9 @@ export class OsuGate extends DurableObject<Env> {
     }
   }
 
-  async player(path: string): Promise<GateAnswer> {
-    const { rate, ceiling } = limits(this.env);
-    const admitted = this.admit(ceiling);
+  async player(path: string, source: string): Promise<GateAnswer> {
+    const { rate, ceiling, accountCeiling } = limits(this.env);
+    const admitted = this.admit(source, ceiling, accountCeiling);
     await this.saveDay();
     if (!admitted) {
       return { kind: "busy_today" };
@@ -455,17 +460,20 @@ export class OsuGate extends DurableObject<Env> {
     return 0;
   }
 
-  private admit(ceiling: number): boolean {
+  private admit(source: string, ceiling: number, accountCeiling: number): boolean {
     const date = new Date().toISOString().slice(0, 10);
     if (this.day.date !== date) {
       this.day = { date, count: 0 };
       this.unsaved = DAY_FLUSH;
+      this.usedToday.clear();
     }
-    if (this.day.count >= ceiling) {
+    const used = this.usedToday.get(source) ?? 0;
+    if (this.day.count >= ceiling || used >= accountCeiling) {
       return false;
     }
     this.day.count += 1;
     this.unsaved += 1;
+    this.usedToday.set(source, used + 1);
     return true;
   }
 

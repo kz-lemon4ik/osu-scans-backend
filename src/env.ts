@@ -5,6 +5,7 @@ export interface Env {
   GATE: DurableObjectNamespace<OsuGate>;
   OSU_RATE_PER_MINUTE: string;
   DAILY_CEILING: string;
+  ACCOUNT_CEILING: string;
   OSU_CLIENT_ID: string;
   OSU_CLIENT_SECRET: string;
   SITE_URL: string;

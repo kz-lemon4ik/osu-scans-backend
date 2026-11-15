@@ -11,6 +11,7 @@ import {
   sha256Hex,
 } from "./auth";
 import type { Env } from "./env";
+import { gateOf } from "./gate";
 import { readLimited } from "./maps";
 import { OSU_ORIGIN, type OsuUser, exchangeCode, me } from "./osu";
 
@@ -20,6 +21,7 @@ const HEX_64 = /^[0-9a-f]{64}$/;
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 const PORT = /^\d{4,5}$/;
 const TOKEN_BODY = 1024;
+const MAX_CODE = 4096;
 
 interface Pending {
   kind: "web" | "app";
@@ -90,6 +92,14 @@ export async function callback(request: Request, env: Env, nowS: number): Promis
   if (url.searchParams.has("error") || !code) {
     await forget(env, state);
     return finish(site, pending, { error: url.searchParams.has("error") ? "access_denied" : "login_expired" });
+  }
+  if (code.length > MAX_CODE) {
+    await forget(env, state);
+    return finish(site, pending, { error: "osu_refused" });
+  }
+  if (!(await gateOf(env).login())) {
+    await forget(env, state);
+    return finish(site, pending, { error: "busy" });
   }
   let user: OsuUser;
   try {

@@ -1,5 +1,5 @@
 import type { Env } from "./env";
-import type { GateAnswer } from "./gate";
+import { type GateAnswer, gateOf } from "./gate";
 import { accountOf, bearerOf } from "./auth";
 import { MAX_BODY, lookUp, mapsBody, parseMapsRequest, readLimited } from "./maps";
 import { callback, logout, preflight, redeem, startAppLogin, startLogin, whoAmI } from "./login";
@@ -124,7 +124,7 @@ export default {
       }
       return request.method === "POST" ? logout(request, env) : json({ error: "method_not_allowed" }, 405, { allow: "POST" });
     }
-    const gate = env.GATE.get(env.GATE.idFromName("osu"));
+    const gate = gateOf(env);
     if (url.pathname === "/v1/status") {
       if (request.method !== "GET") {
         return json({ error: "method_not_allowed" }, 405, { allow: "GET" });

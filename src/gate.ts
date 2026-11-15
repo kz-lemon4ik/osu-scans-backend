@@ -52,6 +52,9 @@ const NEXT_RUN_MS = 1000;
 const SOURCE_CAP = 2000;
 const QUEUE_CAP = 50_000;
 const DAY_FLUSH = 100;
+const MINUTE_MS = 60_000;
+const LOGINS_PER_MINUTE = 10;
+const PLAYER_CALLS_PER_MINUTE = 6;
 const MD5 = /^[0-9a-f]{32}$/;
 
 export function limits(env: Env): { rate: number; ceiling: number; accountCeiling: number } {
@@ -70,6 +73,10 @@ export function limits(env: Env): { rate: number; ceiling: number; accountCeilin
   return { rate, ceiling, accountCeiling };
 }
 
+export function gateOf(env: Env): DurableObjectStub<OsuGate> {
+  return env.GATE.get(env.GATE.idFromName("osu"));
+}
+
 export function backoff(tries: number): number {
   return Math.min(BACKOFF_CAP_MS, 1000 * 4 ** Math.min(tries, 5));
 }
@@ -84,6 +91,8 @@ export class OsuGate extends DurableObject<Env> {
   private calls: number[] = [];
   private day: Day = { date: "", count: 0 };
   private unsaved = 0;
+  private logins: number[] = [];
+  private playerCalls = new Map<string, number[]>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -126,6 +135,17 @@ export class OsuGate extends DurableObject<Env> {
       }
     }
     return { kind: "queued", retryAfter: this.retryAfter(source, now, rate) };
+  }
+
+  async login(): Promise<boolean> {
+    const { rate } = limits(this.env);
+    const now = Date.now();
+    this.logins = this.logins.filter((at) => at > now - MINUTE_MS);
+    if (this.logins.length >= LOGINS_PER_MINUTE || (await this.takeSlots(2, now, rate, rate)) > 0) {
+      return false;
+    }
+    this.logins.push(now);
+    return true;
   }
 
   async alarm(): Promise<void> {
@@ -216,12 +236,19 @@ export class OsuGate extends DurableObject<Env> {
     if (cached) {
       return { kind: "ok", status: cached.status, body: cached.body };
     }
+    const recent = (this.playerCalls.get(source) ?? []).filter((at) => at > now - MINUTE_MS);
+    if (recent.length >= PLAYER_CALLS_PER_MINUTE) {
+      this.playerCalls.set(source, recent);
+      return { kind: "busy", retryAfter: Math.max(1, Math.ceil((recent[0] + MINUTE_MS - now) / 1000)) };
+    }
     const token = await this.ctx.storage.get<Token>("token");
     const fresh = token !== undefined && token.expiresAt - TOKEN_MARGIN_MS > now;
     const wait = await this.takeSlots(fresh ? 1 : 2, now, rate, rate);
     if (wait > 0) {
       return { kind: "busy", retryAfter: Math.max(1, Math.ceil(wait / 1000)) };
     }
+    recent.push(now);
+    this.playerCalls.set(source, recent);
     let response: Response;
     try {
       const value = fresh ? token.value : await this.renewToken(now);
@@ -327,6 +354,11 @@ export class OsuGate extends DurableObject<Env> {
   }
 
   private forget(now: number): void {
+    for (const [source, calls] of this.playerCalls) {
+      if (calls.every((at) => at <= now - MINUTE_MS)) {
+        this.playerCalls.delete(source);
+      }
+    }
     for (const [key, at] of this.served) {
       if (at <= now - SERVED_MS) {
         this.served.delete(key);

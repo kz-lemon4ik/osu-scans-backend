@@ -1,4 +1,4 @@
-import { SELF, abortAllDurableObjects, env } from "cloudflare:test";
+import { SELF, abortAllDurableObjects, env, runDurableObjectAlarm } from "cloudflare:test";
 import { afterEach, describe, expect, it } from "vitest";
 import { createSession } from "../src/auth";
 import { bearer, fakeOsu, user } from "./helpers";
@@ -54,6 +54,22 @@ describe("accounts", () => {
     expect(await over.json()).toEqual({ error: "busy_today" });
     expect((await maps(heavy)).status).toBe(503);
     expect((await player(await bearer(2))).status).toBe(200);
+  });
+
+  it("keeps one account's player lookups from taking the whole window", async () => {
+    osu = fakeOsu((url) => (url.pathname === "/api/v2/beatmaps" ? Response.json({ beatmaps: [] }) : Response.json(user)));
+    const heavy = await bearer(1);
+    const statuses: number[] = [];
+    for (let id = 1; id <= 8; id++) {
+      statuses.push((await SELF.fetch(`https://api.test/v1/osu/users/${id}/osu?key=id`, { headers: heavy })).status);
+    }
+    expect(statuses).toEqual([200, 200, 200, 200, 200, 200, 429, 429]);
+    expect((await SELF.fetch("https://api.test/v1/osu/users/1/osu?key=id", { headers: heavy })).status).toBe(200);
+    const other = await bearer(2);
+    expect((await player(other)).status).toBe(200);
+    await SELF.fetch("https://api.test/v1/maps", { method: "POST", headers: other, body: JSON.stringify({ ids: [500], md5s: [] }) });
+    await runDurableObjectAlarm(env.GATE.get(env.GATE.idFromName("osu")));
+    expect(osu.apiCalls().filter((call) => call.url.pathname === "/api/v2/beatmaps")).toHaveLength(1);
   });
 
   it("keeps an account's daily count when the gate restarts", async () => {

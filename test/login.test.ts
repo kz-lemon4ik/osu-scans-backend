@@ -1,6 +1,7 @@
-import { SELF, env } from "cloudflare:test";
+import { SELF, abortAllDurableObjects, env, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it } from "vitest";
 import { sha256Hex } from "../src/auth";
+import type { OsuGate } from "../src/gate";
 import { fakeOsu } from "./helpers";
 
 let osu: ReturnType<typeof fakeOsu>;
@@ -146,6 +147,43 @@ describe("site login", () => {
     const own = await callback({ code: "good", state });
     expect(back(own)).toEqual({ source: "web", username: "Synthetic", user_id: "7" });
     expect(own.headers.get("set-cookie")).toContain("lost_scores_login=; HttpOnly; Secure; SameSite=Lax; Path=/api/auth/callback; Max-Age=0");
+  });
+
+  it("takes the login's osu! calls from the shared window", async () => {
+    osu = osuWithProfile();
+    await runInDurableObject(env.GATE.get(env.GATE.idFromName("osu")), async (_: OsuGate, state) => {
+      const now = Date.now();
+      await state.storage.put(
+        "calls",
+        Array.from({ length: Number(env.OSU_RATE_PER_MINUTE) - 1 }, (_, i) => now - 1000 + i),
+      );
+    });
+    await abortAllDurableObjects();
+    const response = await callback({ code: "good", state: await startWeb() });
+    expect(back(response)).toEqual({ error: "busy" });
+    expect(osu.calls).toHaveLength(0);
+  });
+
+  it("lets at most ten logins a minute reach osu!", async () => {
+    osu = osuWithProfile();
+    const states: string[] = [];
+    for (let i = 0; i < 11; i++) {
+      states.push(await startWeb());
+    }
+    const answers: Record<string, string>[] = [];
+    for (const [i, state] of states.entries()) {
+      answers.push(back(await callback({ code: `good${i}`, state })));
+    }
+    expect(answers.filter((answer) => answer.source === "web")).toHaveLength(10);
+    expect(answers[10]).toEqual({ error: "busy" });
+    expect(osu.calls.filter((call) => call.url.pathname === "/oauth/token")).toHaveLength(10);
+  });
+
+  it("never sends osu! a code too long to be one", async () => {
+    osu = osuWithProfile();
+    const response = await callback({ code: "x".repeat(5000), state: await startWeb() });
+    expect(back(response)).toEqual({ error: "osu_refused" });
+    expect(osu.calls).toHaveLength(0);
   });
 
   it("cleans old pending logins when a new one starts", async () => {

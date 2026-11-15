@@ -1,4 +1,4 @@
-import { SELF, env, runInDurableObject } from "cloudflare:test";
+import { SELF, abortAllDurableObjects, env, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it } from "vitest";
 import type { OsuGate } from "../src/gate";
 import { fakeOsu, user } from "./helpers";
@@ -50,6 +50,33 @@ describe("player data", () => {
     expect(paths).toEqual(["/users/8/osu?key=id"]);
   });
 
+  it("drops a token osu! no longer accepts and gets a new one", async () => {
+    let first = true;
+    osu = fakeOsu((url) => {
+      if (url.pathname === "/api/v2/users/5/osu") {
+        if (first) {
+          first = false;
+          return new Response(JSON.stringify({ error: "unauthorized" }), { status: 401 });
+        }
+        return Response.json(user);
+      }
+      return undefined;
+    });
+    const refused = await SELF.fetch("https://api.test/v1/osu/users/5/osu?key=id");
+    expect(refused.status).toBe(429);
+    const again = await SELF.fetch("https://api.test/v1/osu/users/5/osu?key=id");
+    expect(again.status).toBe(200);
+    expect(osu.tokenCalls()).toHaveLength(2);
+    expect(osu.apiCalls()[1].authorization).toBe("Bearer t2");
+  });
+
+  it("gives every osu! request a timeout", async () => {
+    osu = fakeOsu((url) => (url.pathname === "/api/v2/users/6/osu" ? Response.json(user) : undefined));
+    await SELF.fetch("https://api.test/v1/osu/users/6/osu?key=id");
+    expect(osu.calls.length).toBeGreaterThan(0);
+    expect(osu.calls.every((call) => call.signal instanceof AbortSignal)).toBe(true);
+  });
+
   it("keeps osu!'s 404", async () => {
     osu = fakeOsu(() => undefined);
     const response = await SELF.fetch("https://api.test/v1/osu/users/Nobody/osu?key=username");
@@ -98,6 +125,7 @@ describe("player data", () => {
         Array.from({ length: Number(env.OSU_RATE_PER_MINUTE) }, (_, i) => now - 1000 + i),
       );
     });
+    await abortAllDurableObjects();
     const response = await SELF.fetch("https://api.test/v1/osu/users/3/osu?key=id");
     expect(response.status).toBe(429);
     const wait = Number(response.headers.get("retry-after"));
@@ -111,6 +139,7 @@ describe("player data", () => {
     await runInDurableObject(gate(), async (_: OsuGate, state) => {
       await state.storage.put("day", { date: new Date().toISOString().slice(0, 10), count: Number(env.DAILY_CEILING) });
     });
+    await abortAllDurableObjects();
     const response = await SELF.fetch("https://api.test/v1/osu/users/4/osu?key=id");
     expect(response.status).toBe(503);
     expect(await response.json()).toEqual({ error: "busy_today" });

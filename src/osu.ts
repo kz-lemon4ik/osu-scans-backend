@@ -1,5 +1,6 @@
 export const OSU_ORIGIN = "https://osu.ppy.sh";
 const USER_AGENT = "lost-scores-server";
+const TIMEOUT_MS = 10_000;
 
 export interface Token {
   value: string;
@@ -20,6 +21,7 @@ export async function requestToken(clientId: string, clientSecret: string, now: 
       grant_type: "client_credentials",
       scope: "public",
     }),
+    signal: AbortSignal.timeout(TIMEOUT_MS),
   });
   if (!response.ok) {
     throw new Error(`the osu! token request answered ${response.status}`);
@@ -35,5 +37,6 @@ export function getApi(path: string, token: string): Promise<Response> {
       authorization: `Bearer ${token}`,
       "user-agent": USER_AGENT,
     },
+    signal: AbortSignal.timeout(TIMEOUT_MS),
   });
 }

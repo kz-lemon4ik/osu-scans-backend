@@ -72,6 +72,8 @@ async function maps(request: Request, env: Env, gate: DurableObjectStub<import("
     return json({ error: "bad_request" }, 400);
   }
   const lookup = await lookUp(env.DB, parsed, Math.floor(Date.now() / 1000));
+  lookup.missingIds.push(...parsed.oddIds);
+  lookup.missingMd5s.push(...parsed.oddMd5s);
   let retryAfter: number | null = null;
   if (lookup.pendingIds.length > 0 || lookup.pendingMd5s.length > 0) {
     const queued = await gate.enqueue(await sourceOf(request), lookup.pendingIds, lookup.pendingMd5s);

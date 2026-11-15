@@ -1,4 +1,4 @@
-import { SELF, env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
+import { SELF, abortAllDurableObjects, env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it } from "vitest";
 import type { OsuGate } from "../src/gate";
 import { fakeOsu, user } from "./helpers";
@@ -165,27 +165,117 @@ describe("maps", () => {
     expect(body.pending_ids).toEqual([11]);
   });
 
-  it("keeps maps queued and backs off when osu! fails", async () => {
+  it("keeps maps queued and tells the app to wait out the backoff when osu! fails", async () => {
     osu = fakeOsu(() => new Response("down", { status: 502 }));
     await ask("10.0.0.1", [21]);
     await runDurableObjectAlarm(gate());
-    const queued = await runInDurableObject(gate(), async (_: OsuGate, state) =>
-      state.storage.sql.exec<{ tries: number; next_at: number }>("SELECT tries, next_at FROM queue").toArray(),
+    const again = await ask("10.0.0.1", [21]);
+    expect(again.body.pending_ids).toEqual([21]);
+    expect(again.body.retry_after).toBeGreaterThanOrEqual(4);
+    const status = await (await SELF.fetch("https://api.test/v1/status")).json<{ queue: { maps: number } }>();
+    expect(status.queue.maps).toBe(1);
+  });
+
+  it("rebuilds the queue from the next poll after a restart", async () => {
+    osu = osuKnowing(() => true);
+    await ask("10.0.0.1", [41, 42]);
+    await abortAllDurableObjects();
+    await runDurableObjectAlarm(gate());
+    expect(batchSizes()).toEqual([]);
+    await ask("10.0.0.1", [41, 42]);
+    while (await runDurableObjectAlarm(gate())) {}
+    expect(batchSizes()).toEqual([2]);
+  });
+
+  it("keeps the queue out of storage", async () => {
+    osu = osuKnowing(() => true);
+    await ask("10.0.0.1", range(1, 300));
+    await runDurableObjectAlarm(gate());
+    const kept = await runInDurableObject(gate(), async (_: OsuGate, state) => {
+      const keys = [...(await state.storage.list()).keys()];
+      const tables = state.storage.sql
+        .exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('queue', 'sources')")
+        .toArray();
+      return { keys, tables };
+    });
+    expect(kept.keys.every((key) => ["token", "calls", "day"].includes(key))).toBe(true);
+    expect(kept.tables).toEqual([]);
+  });
+
+  it("gives a scan its own turns for maps another scan queued first", async () => {
+    osu = osuKnowing(() => true);
+    await ask("10.0.0.1", range(1, 150));
+    await ask("10.0.0.2", range(101, 150));
+    await runDurableObjectAlarm(gate());
+    await runDurableObjectAlarm(gate());
+    const second = await ask("10.0.0.2", range(101, 150));
+    expect(idsOf(second.body)).toEqual(range(101, 150));
+  });
+
+  it("does not queue again a map it has just stored", async () => {
+    osu = osuKnowing(() => true);
+    await ask("10.0.0.1", [51]);
+    while (await runDurableObjectAlarm(gate())) {}
+    await runInDurableObject(gate(), async (instance: OsuGate) => {
+      await instance.enqueue("late", [51], []);
+    });
+    while (await runDurableObjectAlarm(gate())) {}
+    expect(batchSizes()).toEqual([1]);
+  });
+
+  it("stores a batch with a map without a checksum and a checksum that moved", async () => {
+    await env.DB.prepare("INSERT INTO maps (beatmap_id, md5, status, body, checked_at) VALUES (?, ?, ?, ?, ?)")
+      .bind(900, md5Of(62), "graveyard", "{}", now() - DAY)
+      .run();
+    osu = fakeOsu((url) => {
+      if (url.pathname === "/api/v2/beatmaps") {
+        return Response.json({ beatmaps: [beatmap(61), { ...beatmap(62) }, { ...beatmap(63), checksum: null }] });
+      }
+      return undefined;
+    });
+    await ask("10.0.0.1", [61, 62, 63]);
+    while (await runDurableObjectAlarm(gate())) {}
+    const again = await ask("10.0.0.1", [61, 62, 63]);
+    expect(idsOf(again.body)).toEqual([61, 62, 63]);
+    expect(again.body.pending_ids).toEqual([]);
+    const byMd5 = await ask("10.0.0.1", [], [md5Of(62)]);
+    expect(idsOf(byMd5.body)).toEqual([62]);
+  });
+
+  it("answers odd ids and md5s as missing instead of failing the request", async () => {
+    osu = osuKnowing(() => true);
+    const upper = md5Of(71).toUpperCase();
+    const { status, body } = await ask("10.0.0.1", [3_000_000_000, 72], [upper, "not-an-md5"]);
+    expect(status).toBe(200);
+    expect(body.missing_ids).toEqual([3_000_000_000]);
+    expect(body.missing_md5s).toEqual(["not-an-md5"]);
+    expect(body.pending_ids).toEqual([72]);
+    expect(body.pending_md5s).toEqual([md5Of(71)]);
+  });
+
+  it("purges old player answers in the alarm too", async () => {
+    osu = osuKnowing(() => true);
+    await SELF.fetch("https://api.test/v1/osu/users/7/osu?key=id");
+    await runInDurableObject(gate(), async (_: OsuGate, state) => {
+      state.storage.sql.exec("UPDATE cache SET at = ?", Date.now() - 6 * 60_000);
+    });
+    expect(await runDurableObjectAlarm(gate())).toBe(true);
+    const left = await runInDurableObject(gate(), async (_: OsuGate, state) =>
+      state.storage.sql.exec<{ count: number }>("SELECT COUNT(*) AS count FROM cache").one().count,
     );
-    expect(queued).toHaveLength(1);
-    expect(queued[0].tries).toBe(1);
-    expect(queued[0].next_at).toBeGreaterThan(Date.now());
+    expect(left).toBe(0);
   });
 
   it("leaves room in the window for player lookups", async () => {
     osu = osuKnowing(() => true);
-    await ask("10.0.0.1", [31]);
     await runInDurableObject(gate(), async (_: OsuGate, state) => {
       const at = Date.now();
       const mapsLimit = Number(env.OSU_RATE_PER_MINUTE) - 5;
       await state.storage.put("calls", Array.from({ length: mapsLimit + 1 }, (_, i) => at - 1000 + i));
       await state.storage.put("token", { value: "t1", expiresAt: at + 86_400_000 });
     });
+    await abortAllDurableObjects();
+    await ask("10.0.0.1", [31]);
     await runDurableObjectAlarm(gate());
     expect(batchSizes()).toEqual([]);
     const player = await SELF.fetch("https://api.test/v1/osu/users/7/osu?key=id");
@@ -199,8 +289,8 @@ describe("maps", () => {
       JSON.stringify({ ids: [1] }),
       JSON.stringify({ ids: ["1"], md5s: [] }),
       JSON.stringify({ ids: range(1, 501), md5s: [] }),
-      JSON.stringify({ ids: [], md5s: ["XYZ"] }),
-      JSON.stringify({ ids: [-1], md5s: [] }),
+      JSON.stringify({ ids: [], md5s: [7] }),
+      JSON.stringify({ ids: [1.5], md5s: [] }),
       "x".repeat(70_000),
     ];
     for (const body of bad) {

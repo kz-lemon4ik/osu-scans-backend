@@ -11,6 +11,8 @@ const PARAMS = 100;
 export interface MapsRequest {
   ids: number[];
   md5s: string[];
+  oddIds: number[];
+  oddMd5s: string[];
 }
 
 export interface Lookup {
@@ -43,13 +45,28 @@ export function parseMapsRequest(text: string): MapsRequest | null {
     return null;
   }
   const { ids, md5s } = data as Record<string, unknown>;
-  if (!Array.isArray(ids) || ids.length > MAX_IDS || !ids.every((id) => Number.isInteger(id) && id > 0 && id < 2 ** 31)) {
+  if (!Array.isArray(ids) || ids.length > MAX_IDS || !ids.every((id) => Number.isInteger(id))) {
     return null;
   }
-  if (!Array.isArray(md5s) || md5s.length > MAX_MD5S || !md5s.every((md5) => typeof md5 === "string" && MD5.test(md5))) {
+  if (!Array.isArray(md5s) || md5s.length > MAX_MD5S || !md5s.every((md5) => typeof md5 === "string")) {
     return null;
   }
-  return { ids: [...new Set(ids as number[])], md5s: [...new Set(md5s as string[])] };
+  const good = new Set<number>();
+  const oddIds = new Set<number>();
+  for (const id of ids as number[]) {
+    (id > 0 && id < 2 ** 31 ? good : oddIds).add(id);
+  }
+  const hashes = new Set<string>();
+  const oddMd5s = new Set<string>();
+  for (const md5 of md5s as string[]) {
+    const lower = md5.toLowerCase();
+    if (MD5.test(lower)) {
+      hashes.add(lower);
+    } else {
+      oddMd5s.add(md5);
+    }
+  }
+  return { ids: [...good], md5s: [...hashes], oddIds: [...oddIds], oddMd5s: [...oddMd5s] };
 }
 
 export async function readLimited(request: Request, limit: number): Promise<string | null> {

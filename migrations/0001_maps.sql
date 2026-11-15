@@ -1,6 +1,6 @@
 CREATE TABLE maps (
   beatmap_id INTEGER PRIMARY KEY,
-  md5 TEXT NOT NULL UNIQUE,
+  md5 TEXT UNIQUE,
   status TEXT NOT NULL,
   body TEXT NOT NULL,
   checked_at INTEGER NOT NULL

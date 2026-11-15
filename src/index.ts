@@ -3,7 +3,7 @@ import { type GateAnswer, gateOf } from "./gate";
 import { accountOf, bearerOf } from "./auth";
 import { MAX_BODY, lookUp, mapsBody, parseMapsRequest, readLimited } from "./maps";
 import { callback, logout, preflight, redeem, startAppLogin, startLogin, whoAmI } from "./login";
-import { submit } from "./submissions";
+import { listOwn, removeOwn, setVisibility, submit } from "./submissions";
 
 export { OsuGate } from "./gate";
 
@@ -124,7 +124,20 @@ export default {
       return request.method === "POST" ? redeem(request, env, nowS) : json({ error: "method_not_allowed" }, 405, { allow: "POST" });
     }
     if (url.pathname === "/api/v1/submissions") {
-      return request.method === "POST" ? submit(request, env, nowS) : json({ error: "method_not_allowed" }, 405, { allow: "POST" });
+      if (request.method === "POST") {
+        return submit(request, env, nowS);
+      }
+      return request.method === "GET" ? listOwn(request, env, nowS) : json({ error: "method_not_allowed" }, 405, { allow: "GET, POST" });
+    }
+    const owned = url.pathname.match(/^\/api\/v1\/submissions\/([A-Za-z0-9_-]{22})(?:\/(publish|unpublish))?$/);
+    if (owned) {
+      const [, id, action] = owned;
+      if (action) {
+        return request.method === "POST"
+          ? setVisibility(request, env, nowS, id, action === "publish" ? "public" : "private")
+          : json({ error: "method_not_allowed" }, 405, { allow: "POST" });
+      }
+      return request.method === "DELETE" ? removeOwn(request, env, nowS, id) : json({ error: "method_not_allowed" }, 405, { allow: "DELETE" });
     }
     if (url.pathname === "/api/user/me") {
       if (request.method === "OPTIONS") {

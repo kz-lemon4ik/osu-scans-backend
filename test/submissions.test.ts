@@ -134,3 +134,86 @@ describe("submissions", () => {
     }
   });
 });
+
+function act(headers: Record<string, string>, id: string, action: "publish" | "unpublish"): Promise<Response> {
+  return SELF.fetch(`https://api.test/api/v1/submissions/${id}/${action}`, { method: "POST", headers });
+}
+
+function remove(headers: Record<string, string>, id: string): Promise<Response> {
+  return SELF.fetch(`https://api.test/api/v1/submissions/${id}`, { method: "DELETE", headers });
+}
+
+async function created(headers: Record<string, string>, scan: unknown): Promise<string> {
+  const response = await submit(headers, sent(scan));
+  expect(response.status).toBe(201);
+  return (await response.json<{ id: string }>()).id;
+}
+
+describe("owner actions", () => {
+  it("publishing and unpublishing change only the owner's submission", async () => {
+    const owner = await bearer(7);
+    const id = await created(owner, scanOf(7));
+    expect((await act({}, id, "publish")).status).toBe(401);
+    const stranger = await act(await bearer(8), id, "publish");
+    expect(stranger.status).toBe(404);
+    expect(await stranger.json()).toEqual({ error: "not_found" });
+    const published = await act(owner, id, "publish");
+    expect(published.status).toBe(200);
+    expect(await published.json()).toEqual({ id, visibility: "public", status: "unverified" });
+    const row = await env.DB.prepare("SELECT published_at FROM submissions WHERE id = ?").bind(id).first<{ published_at: number }>();
+    expect(row?.published_at).toBeGreaterThan(0);
+    expect(await (await act(owner, id, "unpublish")).json()).toEqual({ id, visibility: "private", status: "unverified" });
+  });
+
+  it("publishing keeps a status set by moderation", async () => {
+    const owner = await bearer(7);
+    const id = await created(owner, scanOf(7));
+    await env.DB.prepare("UPDATE submissions SET status = 'hidden' WHERE id = ?").bind(id).run();
+    expect(await (await act(owner, id, "publish")).json()).toEqual({ id, visibility: "public", status: "hidden" });
+  });
+
+  it("publishing needs a Potential Top", async () => {
+    const owner = await bearer(7);
+    const id = await created(owner, scanOf(7, { potential: null }));
+    const response = await act(owner, id, "publish");
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: "no_potential_top" });
+  });
+
+  it("delete removes the row and the stored scan", async () => {
+    const owner = await bearer(7);
+    const id = await created(owner, scanOf(7));
+    expect((await remove(await bearer(8), id)).status).toBe(404);
+    expect((await remove(owner, id)).status).toBe(204);
+    expect(await rows()).toBe(0);
+    expect(await stored()).toBe(0);
+    expect((await remove(owner, id)).status).toBe(404);
+  });
+
+  it("the own list shows private and public scans newest first", async () => {
+    const owner = await bearer(7);
+    const older = await created(owner, scanOf(7));
+    await env.DB.prepare("UPDATE submissions SET created_at = created_at - 7200").run();
+    const newer = await created(owner, scanOf(7, { made_at: 1_800_000_100, potential: null }));
+    await act(owner, older, "publish");
+    const response = await SELF.fetch("https://api.test/api/v1/submissions", { headers: owner });
+    expect(response.status).toBe(200);
+    const list = await response.json<Record<string, unknown>[]>();
+    expect(list.map((item) => item.id)).toEqual([newer, older]);
+    expect(list[1]).toEqual({
+      id: older,
+      made_at: 1_800_000_000,
+      created_at: expect.any(Number),
+      visibility: "public",
+      status: "unverified",
+      current_pp: 1000,
+      potential_pp: 1054.5,
+      lost_pp: 54.5,
+      lost_total: 2,
+      lost_ranked: 2,
+    });
+    expect(list[0]).toMatchObject({ visibility: "private", lost_pp: null });
+    expect(await (await SELF.fetch("https://api.test/api/v1/submissions", { headers: await bearer(8) })).json()).toEqual([]);
+    expect((await SELF.fetch("https://api.test/api/v1/submissions")).status).toBe(401);
+  });
+});

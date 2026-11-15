@@ -183,3 +183,63 @@ export async function submit(request: Request, env: Env, nowS: number): Promise<
   }
   return json({ id, visibility: "private", status: "unverified" }, 201);
 }
+
+const OWN_FIELDS = "id, made_at, created_at, visibility, status, current_pp, potential_pp, lost_pp, lost_total, lost_ranked";
+
+export async function ownList(db: D1Database, osuId: number): Promise<Record<string, unknown>[]> {
+  const { results } = await db
+    .prepare(`SELECT ${OWN_FIELDS} FROM submissions WHERE osu_id = ? ORDER BY created_at DESC, id`)
+    .bind(osuId)
+    .all();
+  return results;
+}
+
+export async function listOwn(request: Request, env: Env, nowS: number): Promise<Response> {
+  const osuId = await accountOf(bearerOf(request), env.DB, nowS);
+  if (osuId === null) {
+    return json({ error: "login_required" }, 401);
+  }
+  return json(await ownList(env.DB, osuId));
+}
+
+export async function setVisibility(
+  request: Request,
+  env: Env,
+  nowS: number,
+  id: string,
+  visibility: "public" | "private",
+): Promise<Response> {
+  const osuId = await accountOf(bearerOf(request), env.DB, nowS);
+  if (osuId === null) {
+    return json({ error: "login_required" }, 401);
+  }
+  const row = await env.DB.prepare("SELECT lost_pp FROM submissions WHERE id = ? AND osu_id = ?")
+    .bind(id, osuId)
+    .first<{ lost_pp: number | null }>();
+  if (!row) {
+    return json({ error: "not_found" }, 404);
+  }
+  if (visibility === "public" && row.lost_pp === null) {
+    return json({ error: "no_potential_top" }, 409);
+  }
+  const statement =
+    visibility === "public"
+      ? env.DB.prepare(
+          "UPDATE submissions SET visibility = 'public', published_at = ? WHERE id = ? RETURNING id, visibility, status",
+        ).bind(nowS, id)
+      : env.DB.prepare("UPDATE submissions SET visibility = 'private' WHERE id = ? RETURNING id, visibility, status").bind(id);
+  return json(await statement.first<Answer>());
+}
+
+export async function removeOwn(request: Request, env: Env, nowS: number, id: string): Promise<Response> {
+  const osuId = await accountOf(bearerOf(request), env.DB, nowS);
+  if (osuId === null) {
+    return json({ error: "login_required" }, 401);
+  }
+  const removed = await env.DB.prepare("DELETE FROM submissions WHERE id = ? AND osu_id = ? RETURNING id").bind(id, osuId).first();
+  if (!removed) {
+    return json({ error: "not_found" }, 404);
+  }
+  await env.SUBMISSIONS.delete(keyOf(id));
+  return new Response(null, { status: 204 });
+}

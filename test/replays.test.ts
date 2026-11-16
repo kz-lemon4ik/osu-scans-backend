@@ -1,9 +1,10 @@
-import { SELF, env } from "cloudflare:test";
+import { SELF, createExecutionContext, env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { saveAccount } from "../src/auth";
 import { MONTHLY_WRITES } from "../src/budget";
-import { attach } from "../src/replays";
+import { QUOTA, attach } from "../src/replays";
 import { removeOwn } from "../src/submissions";
+import { sweep } from "../src/sweep";
 import { bearer, lostRow, scanOf } from "./helpers";
 import { replayBytes, replayParts } from "./osr-builder";
 
@@ -164,9 +165,13 @@ describe("replays", () => {
 
   it("only the owner attaches replays, to plays the scan holds, within the size limit", async () => {
     const sent = await submitted(7);
-    expect((await put({ id: sent.id, headers: await bearer(8) }, 0, file)).status).toBe(404);
+    const foreign = await put({ id: sent.id, headers: await bearer(8) }, 0, file);
+    expect(foreign.status).toBe(404);
+    expect(await foreign.json()).toEqual({ error: "not_found" });
     expect((await put({ id: sent.id, headers: {} }, 0, file)).status).toBe(401);
-    expect((await put(sent, 2, file)).status).toBe(404);
+    const missing = await put(sent, 2, file);
+    expect(missing.status).toBe(404);
+    expect(await missing.json()).toEqual({ error: "no_such_play" });
     expect((await put(sent, "x", file)).status).toBe(404);
     const huge = await put(sent, 0, new Uint8Array(4 * 1024 * 1024 + 1));
     expect(huge.status).toBe(413);
@@ -266,7 +271,7 @@ describe("replays", () => {
     const deleting = racing(env.DB, (sql) => sql.startsWith("INSERT INTO submission_replays"), async () => {
       expect((await remove(first)).status).toBe(204);
     });
-    expect((await attach(putRequest(second, 0, file), { ...env, DB: deleting }, nowS(), second.id, 0)).status).toBe(200);
+    expect((await attach(putRequest(second, 0, file), { ...env, DB: deleting }, nowS(), second.id, 0, createExecutionContext())).status).toBe(200);
     const download = await served(sha256);
     expect(download.status).toBe(200);
     expect(new Uint8Array(await download.arrayBuffer())).toEqual(file);
@@ -276,12 +281,12 @@ describe("replays", () => {
     const sent = await submitted(7);
     const deleting = racing(
       env.DB,
-      (sql) => sql.startsWith("INSERT INTO submission_replays") && !sql.includes("FROM replays"),
+      (sql) => sql.startsWith("INSERT INTO submission_replays") && !sql.includes("EXISTS (SELECT 1 FROM replays"),
       async () => {
         expect((await remove(sent)).status).toBe(204);
       },
     );
-    expect((await attach(putRequest(sent, 0, file), { ...env, DB: deleting }, nowS(), sent.id, 0)).status).toBe(404);
+    expect((await attach(putRequest(sent, 0, file), { ...env, DB: deleting }, nowS(), sent.id, 0, createExecutionContext())).status).toBe(404);
     expect(await storedFiles()).toEqual([]);
     expect(await leftovers()).toEqual({ n: 0 });
   });
@@ -327,5 +332,62 @@ describe("replays", () => {
       .bind(new Date().toISOString().slice(0, 7), MONTHLY_WRITES)
       .run();
     expect((await put(second, 0, file)).status).toBe(200);
+  });
+  it("uploads sent at the same time stay within the player's 100 MB together", async () => {
+    const sent = await submitted(7, { lost: [lostRow(1), lostRow(1)] });
+    const other = replayBytes(replayParts({ life: "0|1," }));
+    const large = "f".repeat(64);
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO replays (sha256, size, created_at, object_key) VALUES (?, ?, 0, 'replays/large')").bind(
+        large,
+        QUOTA - file.length - other.length + 1,
+      ),
+      env.DB.prepare("INSERT INTO submission_replays (submission_id, row, sha256) VALUES (?, 5, ?)").bind(sent.id, large),
+    ]);
+    const crowding = racing(env.DB, (sql) => sql.startsWith("INSERT INTO submission_replays"), async () => {
+      expect((await put(sent, 1, other)).status).toBe(200);
+    });
+    const late = await attach(putRequest(sent, 0, file), { ...env, DB: crowding }, nowS(), sent.id, 0, createExecutionContext());
+    expect(late.status).toBe(409);
+    expect(await late.json()).toEqual({ error: "quota" });
+    expect(await storedFiles()).toEqual([await hashOf(other)]);
+  });
+  it("the daily sweep removes what nothing points to and keeps the rest", async () => {
+    const sent = await submitted(7);
+    const { sha256 } = await (await put(sent, 0, file)).json<{ sha256: string }>();
+    const loose = "a".repeat(64);
+    await env.DB.prepare("INSERT INTO replays (sha256, size, created_at, object_key) VALUES (?, 3, 0, 'replays/loose/k.osr')").bind(loose).run();
+    await env.SUBMISSIONS.put("replays/loose/k.osr", "abc");
+    await env.SUBMISSIONS.put("replays/stray/k.osr", "abc");
+    await env.SUBMISSIONS.put("submissions/nobody.json.gz", "abc");
+    await sweep(env, nowS() + 7200);
+    expect(await storedFiles()).toEqual([sha256]);
+    expect(await env.DB.prepare("SELECT sha256 FROM replays").all()).toMatchObject({ results: [{ sha256 }] });
+    expect((await env.SUBMISSIONS.list({ prefix: "submissions/" })).objects.map((object) => object.key)).toEqual([`submissions/${sent.id}.json.gz`]);
+    expect((await served(sha256)).status).toBe(404);
+    await publish(sent);
+    expect((await served(sha256)).status).toBe(200);
+  });
+
+  it("the sweep leaves what was stored within the hour", async () => {
+    await env.SUBMISSIONS.put("replays/fresh/k.osr", "abc");
+    await env.DB.prepare("INSERT INTO replays (sha256, size, created_at, object_key) VALUES (?, 3, ?, 'replays/fresh/k.osr')").bind("c".repeat(64), nowS()).run();
+    await sweep(env, nowS());
+    expect(await storedFiles()).toEqual(["fresh"]);
+  });
+
+  it("deleting a scan with hundreds of replays removes every one of them", async () => {
+    const sent = await submitted(7);
+    const hashes = Array.from({ length: 150 }, (_, index) => index.toString(16).padStart(64, "0"));
+    await env.DB.batch(
+      hashes.flatMap((sha256, index) => [
+        env.DB.prepare("INSERT INTO replays (sha256, size, created_at, object_key) VALUES (?, 3, 0, ?)").bind(sha256, `replays/${sha256}/k.osr`),
+        env.DB.prepare("INSERT INTO submission_replays (submission_id, row, sha256) VALUES (?, ?, ?)").bind(sent.id, index, sha256),
+      ]),
+    );
+    await Promise.all(hashes.map((sha256) => env.SUBMISSIONS.put(`replays/${sha256}/k.osr`, "abc")));
+    expect((await remove(sent)).status).toBe(204);
+    expect(await storedFiles()).toEqual([]);
+    expect(await leftovers()).toEqual({ n: 0 });
   });
 });

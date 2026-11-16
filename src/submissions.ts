@@ -160,7 +160,7 @@ function tooSoon(wait: number): Response {
   return json({ error: "one_per_hour", retry_after: Math.max(1, wait) }, 429);
 }
 
-export async function submit(request: Request, env: Env, nowS: number): Promise<Response> {
+export async function submit(request: Request, env: Env, nowS: number, ctx: ExecutionContext): Promise<Response> {
   const osuId = await accountOf(bearerOf(request), env.DB, nowS);
   if (osuId === null) {
     return json({ error: "login_required" }, 401);
@@ -185,7 +185,8 @@ export async function submit(request: Request, env: Env, nowS: number): Promise<
   }
   const id = randomToken(ID_BYTES);
   const potential = sent.scan.potential ?? null;
-  await env.SUBMISSIONS.put(keyOf(id), await gzip(scanText), { httpMetadata: { contentType: "application/gzip" } });
+  const packed = await gzip(scanText);
+  await env.SUBMISSIONS.put(keyOf(id), packed, { httpMetadata: { contentType: "application/gzip" } });
   await countPut(env, nowS);
   const inserted = await env.DB.batch([
     env.DB.prepare(
@@ -204,7 +205,7 @@ export async function submit(request: Request, env: Env, nowS: number): Promise<
       sent.app,
       sent.formula,
       hash,
-      new TextEncoder().encode(scanText).byteLength,
+      packed.byteLength,
       osuId,
       nowS - HOUR_S,
     ),
@@ -225,7 +226,7 @@ export async function submit(request: Request, env: Env, nowS: number): Promise<
     const raced = await sameScan(env.DB, osuId, hash);
     return raced ? json(raced) : tooSoon(await waitOf(env.DB, osuId, nowS));
   }
-  await warn(env, nowS);
+  ctx.waitUntil(warn(env, nowS));
   return json({ id, visibility: "private", status: "unverified" }, 201);
 }
 

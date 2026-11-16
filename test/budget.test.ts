@@ -1,7 +1,10 @@
-import { SELF, env } from "cloudflare:test";
+import { SELF, createExecutionContext, env, waitOnExecutionContext } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { budgetOf, costOf, usageOf, warn } from "../src/budget";
 import { saveAccount } from "../src/auth";
+import { attach } from "../src/replays";
+import { keyOf } from "../src/scans";
+import { submit } from "../src/submissions";
 import type { Env } from "../src/env";
 import { bearer, scanOf } from "./helpers";
 import { replayBytes, replayParts } from "./osr-builder";
@@ -41,6 +44,14 @@ async function stored(bytes: number): Promise<void> {
   await env.DB.prepare("INSERT INTO replays (sha256, size, created_at) VALUES (?, ?, 1) ON CONFLICT(sha256) DO UPDATE SET size = excluded.size")
     .bind("b".repeat(64), bytes)
     .run();
+}
+
+function putRequest({ id, headers }: Sent, body: Uint8Array): Request {
+  return new Request(`https://api.test/api/v1/submissions/${id}/replays/0`, { method: "PUT", headers, body });
+}
+
+function hanging(): Env {
+  return { ...env, TGBOT: { fetch: () => new Promise<Response>(() => {}) } as unknown as Fetcher } as Env;
 }
 
 function relay(ok = true) {
@@ -132,5 +143,43 @@ describe("the replay budget", () => {
     expect(up.texts).toHaveLength(1);
     await warn(up.env, nowS());
     expect(up.texts).toHaveLength(1);
+  });
+
+  it("the author hears once when replay uploads pause at the budget", async () => {
+    const sent = await submitted();
+    await stored(345e9);
+    const run = relay();
+    for (const _ of [1, 2]) {
+      const ctx = createExecutionContext();
+      const paused = await attach(putRequest(sent, file), run.env, nowS(), sent.id, 0, ctx);
+      await waitOnExecutionContext(ctx);
+      expect(paused.status).toBe(503);
+    }
+    expect(run.texts.filter((text) => text.includes("на паузе"))).toHaveLength(1);
+  });
+
+  it("an upload does not wait for the relay", async () => {
+    const sent = await submitted();
+    await stored(10.5e9);
+    const uploaded = await attach(putRequest(sent, file), hanging(), nowS(), sent.id, 0, createExecutionContext());
+    expect(uploaded.status).toBe(200);
+  });
+
+  it("a new scan does not wait for the relay", async () => {
+    const sent = await submitted();
+    await stored(10.5e9);
+    await env.DB.prepare("UPDATE submission_clock SET last_at = last_at - 7200 WHERE osu_id = 7").run();
+    const request = new Request("https://api.test/api/v1/submissions", {
+      method: "POST",
+      headers: sent.headers,
+      body: JSON.stringify({ app: "0.7.27", formula: "2026.1026.0", scan: scanOf(7, { made_at: 1_790_000_500 }) }),
+    });
+    expect((await submit(request, hanging(), nowS(), createExecutionContext())).status).toBe(201);
+  });
+
+  it("a scan counts toward the budget at the size R2 keeps", async () => {
+    const sent = await submitted();
+    const row = await env.DB.prepare("SELECT size FROM submissions WHERE id = ?").bind(sent.id).first<{ size: number }>();
+    expect(row?.size).toBe((await env.SUBMISSIONS.head(keyOf(sent.id)))?.size);
   });
 });

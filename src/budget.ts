@@ -61,7 +61,11 @@ export async function pausedFor(env: Env, nowS: number, bytes: number): Promise<
   return costOf(usage.bytes + bytes, usage.classA + 1) >= budgetOf(env) ? PAUSE_RETRY_S : 0;
 }
 
-export async function warn(env: Env, nowS: number): Promise<void> {
+export function warn(env: Env, nowS: number, paused = false): Promise<void> {
+  return alert(env, nowS, paused).catch(() => undefined);
+}
+
+async function alert(env: Env, nowS: number, paused: boolean): Promise<void> {
   const usage = await usageOf(env, nowS);
   const budget = budgetOf(env);
   const cost = costOf(usage.bytes, usage.classA);
@@ -77,6 +81,9 @@ export async function warn(env: Env, nowS: number): Promise<void> {
   }
   if (cost >= budget * WARN_SHARE) {
     due.push(["budget80", `Lost Scores: это 80% бюджета ${budget} $; на ${budget} $ загрузка реплеев встанет на паузу.`]);
+  }
+  if (paused) {
+    due.push(["paused", `Lost Scores: реплеи упёрлись в бюджет ${budget} $ в месяц, новые загрузки на паузе; программа держит их в очереди.`]);
   }
   const fresh = due.filter(([key]) => !usage.alerted.includes(key));
   if (fresh.length === 0) {

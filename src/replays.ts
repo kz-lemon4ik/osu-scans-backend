@@ -3,10 +3,12 @@ import { countPut, pausedFor, takeWrite, warn } from "./budget";
 import type { Env } from "./env";
 import { readBytes } from "./maps";
 import { type ReplayFile, parseReplay } from "./osr";
+import { chunked } from "./gate";
 import { loadScan } from "./scans";
+import { removeObjects } from "./sweep";
 
 const MAX_REPLAY = 4 * 1024 * 1024;
-const QUOTA = 100 * 1024 * 1024;
+export const QUOTA = 100 * 1024 * 1024;
 const NIGHTCORE = 512;
 const DOUBLE_TIME = 64;
 const PERFECT = 16384;
@@ -31,6 +33,12 @@ const KEY_BYTES = 9;
 const LINK =
   "INSERT INTO submission_replays (submission_id, row, sha256) SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM submissions WHERE id = ?)";
 const RELINK = " ON CONFLICT(submission_id, row) DO UPDATE SET sha256 = excluded.sha256";
+const OWN_FILES = "SELECT r.sha256 FROM submission_replays r JOIN submissions s ON s.id = r.submission_id WHERE s.osu_id = ?";
+const ROOM = ` AND (? IN (${OWN_FILES}) OR (SELECT COALESCE(SUM(size), 0) FROM replays WHERE sha256 IN (${OWN_FILES})) + ? <= ?)`;
+
+function room(osuId: number, sha256: string, size: number): unknown[] {
+  return [sha256, osuId, osuId, size, QUOTA];
+}
 
 function replayKey(sha256: string): string {
   return `replays/${sha256}/${randomToken(KEY_BYTES)}.osr`;
@@ -79,17 +87,19 @@ async function namesOf(db: D1Database, osuId: number): Promise<string[]> {
   return names.filter((name): name is string => typeof name === "string").map((name) => name.toLowerCase());
 }
 
+const HASHES_PER_QUERY = 90;
+
 export async function forgetUnused(env: Env, files: string[]): Promise<void> {
-  for (const sha256 of new Set(files)) {
-    const gone = await env.DB.prepare(
-      "DELETE FROM replays WHERE sha256 = ? AND NOT EXISTS (SELECT 1 FROM submission_replays WHERE sha256 = ?) RETURNING object_key",
+  const keys: string[] = [];
+  for (const part of chunked([...new Set(files)], HASHES_PER_QUERY)) {
+    const { results } = await env.DB.prepare(
+      `DELETE FROM replays WHERE sha256 IN (${part.map(() => "?").join(", ")}) AND NOT EXISTS (SELECT 1 FROM submission_replays l WHERE l.sha256 = replays.sha256) RETURNING object_key`,
     )
-      .bind(sha256, sha256)
-      .first<{ object_key: string }>();
-    if (gone) {
-      await env.SUBMISSIONS.delete(gone.object_key);
-    }
+      .bind(...part)
+      .all<{ object_key: string }>();
+    keys.push(...results.map((result) => result.object_key));
   }
+  await removeObjects(env, keys);
 }
 
 export async function filesOf(env: Env, id: string): Promise<Map<number, string>> {
@@ -99,7 +109,7 @@ export async function filesOf(env: Env, id: string): Promise<Map<number, string>
   return new Map(results.map(({ row, sha256 }) => [row, sha256]));
 }
 
-export async function attach(request: Request, env: Env, nowS: number, id: string, row: number): Promise<Response> {
+export async function attach(request: Request, env: Env, nowS: number, id: string, row: number, ctx: ExecutionContext): Promise<Response> {
   const osuId = await accountOf(bearerOf(request), env.DB, nowS);
   if (osuId === null) {
     return Response.json({ error: "login_required" }, { status: 401 });
@@ -112,9 +122,12 @@ export async function attach(request: Request, env: Env, nowS: number, id: strin
     return Response.json({ error: "too_big" }, { status: 413 });
   }
   const scan = await loadScan(env, id);
-  const claimed = Array.isArray(scan?.lost) ? fieldsOf(scan.lost[row]) : null;
-  if (!claimed) {
+  if (!scan) {
     return Response.json({ error: "not_found" }, { status: 404 });
+  }
+  const claimed = Array.isArray(scan.lost) ? fieldsOf(scan.lost[row]) : null;
+  if (!claimed) {
+    return Response.json({ error: "no_such_play" }, { status: 404 });
   }
   const file = parseReplay(bytes);
   if (!file) {
@@ -131,7 +144,7 @@ export async function attach(request: Request, env: Env, nowS: number, id: strin
     return Response.json({ error: "replay_used" }, { status: 409 });
   }
   const owned = await env.DB.prepare(
-    "SELECT COALESCE(SUM(size), 0) AS used, COALESCE(MAX(sha256 = ?), 0) AS held FROM replays WHERE sha256 IN (SELECT r.sha256 FROM submission_replays r JOIN submissions s ON s.id = r.submission_id WHERE s.osu_id = ?)",
+    `SELECT COALESCE(SUM(size), 0) AS used, COALESCE(MAX(sha256 = ?), 0) AS held FROM replays WHERE sha256 IN (${OWN_FILES})`,
   )
     .bind(sha256, osuId)
     .first<{ used: number; held: number }>();
@@ -141,11 +154,11 @@ export async function attach(request: Request, env: Env, nowS: number, id: strin
   const previous = await env.DB.prepare("SELECT sha256 FROM submission_replays WHERE submission_id = ? AND row = ?")
     .bind(id, row)
     .first<{ sha256: string }>();
-  const linked = await env.DB.prepare(`${LINK} AND EXISTS (SELECT 1 FROM replays WHERE sha256 = ?)${RELINK}`)
-    .bind(id, row, sha256, id, sha256)
+  const linked = await env.DB.prepare(`${LINK} AND EXISTS (SELECT 1 FROM replays WHERE sha256 = ?)${ROOM}${RELINK}`)
+    .bind(id, row, sha256, id, sha256, ...room(osuId, sha256, bytes.length))
     .run();
   if (linked.meta.changes === 0) {
-    const stored = await store(env, osuId, nowS, id, row, sha256, bytes);
+    const stored = await store(env, ctx, osuId, nowS, id, row, sha256, bytes);
     if (stored) {
       return stored;
     }
@@ -158,6 +171,7 @@ export async function attach(request: Request, env: Env, nowS: number, id: strin
 
 async function store(
   env: Env,
+  ctx: ExecutionContext,
   osuId: number,
   nowS: number,
   id: string,
@@ -168,8 +182,12 @@ async function store(
   if (!(await env.DB.prepare("SELECT 1 FROM submissions WHERE id = ?").bind(id).first())) {
     return Response.json({ error: "not_found" }, { status: 404 });
   }
+  if (await env.DB.prepare("SELECT 1 FROM replays WHERE sha256 = ?").bind(sha256).first()) {
+    return Response.json({ error: "quota" }, { status: 409 });
+  }
   const wait = await pausedFor(env, nowS, bytes.length);
   if (wait > 0) {
+    ctx.waitUntil(warn(env, nowS, true));
     return Response.json({ error: "replays_paused", retry_after: wait }, { status: 503 });
   }
   if (!(await takeWrite(env, osuId, nowS))) {
@@ -185,17 +203,19 @@ async function store(
       nowS,
       key,
     ),
-    env.DB.prepare(`${LINK}${RELINK}`).bind(id, row, sha256, id),
+    env.DB.prepare(`${LINK}${ROOM}${RELINK}`).bind(id, row, sha256, id, ...room(osuId, sha256, bytes.length)),
   ]);
   if (kept.meta.changes === 0) {
     await env.SUBMISSIONS.delete(key);
   }
   if (link.meta.changes === 0) {
     await forgetUnused(env, [sha256]);
-    return Response.json({ error: "not_found" }, { status: 404 });
+    return (await env.DB.prepare("SELECT 1 FROM submissions WHERE id = ?").bind(id).first())
+      ? Response.json({ error: "quota" }, { status: 409 })
+      : Response.json({ error: "not_found" }, { status: 404 });
   }
   if (kept.meta.changes > 0) {
-    await warn(env, nowS);
+    ctx.waitUntil(warn(env, nowS));
   }
   return null;
 }

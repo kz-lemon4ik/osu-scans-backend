@@ -21,7 +21,7 @@ binding = "TGBOT"
 service = "telegram-bot"
 
 [triggers]
-crons = ["* * * * *"]
+crons = ["* * * * *", "17 4 * * *"]
 
 [[r2_buckets]]
 binding = "SUBMISSIONS"

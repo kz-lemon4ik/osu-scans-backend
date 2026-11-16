@@ -7,6 +7,7 @@ import { runChecks } from "./checks";
 import { attach, serve } from "./replays";
 import { listOwn, removeOwn, setVisibility, submit } from "./submissions";
 import { one, ownForSite, pageOf, player, table } from "./hall";
+import { DAILY, sweep } from "./sweep";
 
 export { OsuGate } from "./gate";
 
@@ -111,7 +112,7 @@ function loginRequired(): Response {
 }
 
 export default {
-  async fetch(request, env): Promise<Response> {
+  async fetch(request, env, ctx): Promise<Response> {
     const url = new URL(request.url);
     const nowS = Math.floor(Date.now() / 1000);
     if (url.pathname === "/api/auth/web-login") {
@@ -128,7 +129,7 @@ export default {
     }
     if (url.pathname === "/api/v1/submissions") {
       if (request.method === "POST") {
-        return submit(request, env, nowS);
+        return submit(request, env, nowS, ctx);
       }
       return request.method === "GET" ? listOwn(request, env, nowS) : json({ error: "method_not_allowed" }, 405, { allow: "GET, POST" });
     }
@@ -157,7 +158,7 @@ export default {
     }
     const replay = url.pathname.match(/^\/api\/v1\/submissions\/([A-Za-z0-9_-]{22})\/replays\/(\d{1,5})$/);
     if (replay) {
-      return request.method === "PUT" ? attach(request, env, nowS, replay[1], Number(replay[2])) : json({ error: "method_not_allowed" }, 405, { allow: "PUT" });
+      return request.method === "PUT" ? attach(request, env, nowS, replay[1], Number(replay[2]), ctx) : json({ error: "method_not_allowed" }, 405, { allow: "PUT" });
     }
     const file = url.pathname.match(/^\/api\/v1\/replays\/([0-9a-f]{64})$/);
     if (file) {
@@ -216,7 +217,8 @@ export default {
     return answer(await gate.player(route.path, source));
   },
 
-  async scheduled(_controller, env, ctx): Promise<void> {
-    ctx.waitUntil(runChecks(env, Math.floor(Date.now() / 1000)));
+  async scheduled(controller, env, ctx): Promise<void> {
+    const nowS = Math.floor(Date.now() / 1000);
+    ctx.waitUntil(controller.cron === DAILY ? sweep(env, nowS) : runChecks(env, nowS));
   },
 } satisfies ExportedHandler<Env>;

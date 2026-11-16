@@ -1,4 +1,4 @@
-import { SELF, env } from "cloudflare:test";
+import { SELF, createExecutionContext, env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { createSession } from "../src/auth";
 import type { Env } from "../src/env";
@@ -288,7 +288,7 @@ describe("submission safety", () => {
       headers: await bearer(7),
       body: JSON.stringify(sent(scanOf(7))),
     });
-    const pending = handle(request, { ...env, SUBMISSIONS: bucket } as Env, nowS());
+    const pending = handle(request, { ...env, SUBMISSIONS: bucket } as Env, nowS(), createExecutionContext());
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(await rows()).toBe(0);
     release();

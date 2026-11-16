@@ -1,0 +1,1 @@
+CREATE TABLE account_flags (osu_id INTEGER PRIMARY KEY, flagged INTEGER NOT NULL, last_at INTEGER NOT NULL);

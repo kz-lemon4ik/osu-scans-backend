@@ -5,7 +5,7 @@ import { lookUp } from "./maps";
 import { loadScan } from "./submissions";
 
 const MAX_ATTEMPTS = 5;
-const MAX_SCORES = 10;
+const MAX_SCORES = 20;
 const CHECKS_PER_TICK = 3;
 const MAP_BATCH = 50;
 const MAX_NOTES = 100;
@@ -29,6 +29,7 @@ interface Waiting {
   submission_id: string;
   attempts: number;
   facts: string | null;
+  flagged: number;
   osu_id: number;
   made_at: number;
   app: string;
@@ -119,6 +120,12 @@ async function settle(env: Env, id: string, answer: Verdict, nowS: number): Prom
   ];
   if (answer.verdict === "passed") {
     statements.push(env.DB.prepare("UPDATE submissions SET status = 'verified' WHERE id = ? AND status = 'unverified'").bind(id));
+  } else {
+    statements.push(
+      env.DB.prepare(
+        "INSERT INTO account_flags (osu_id, flagged, last_at) SELECT osu_id, 1, ? FROM submissions WHERE id = ? ON CONFLICT(osu_id) DO UPDATE SET flagged = flagged + 1, last_at = excluded.last_at",
+      ).bind(nowS, id),
+    );
   }
   await env.DB.batch(statements);
 }
@@ -164,7 +171,7 @@ export async function runChecks(env: Env, nowS: number): Promise<void> {
 
 async function runOne(env: Env, nowS: number): Promise<boolean> {
   const waiting = await env.DB.prepare(
-    "SELECT c.submission_id, c.attempts, c.facts, s.osu_id, s.made_at, s.app, s.formula FROM checks c JOIN submissions s ON s.id = c.submission_id WHERE c.verdict IS NULL AND s.visibility = 'public' AND s.status = 'unverified' ORDER BY c.queued_at, c.submission_id LIMIT 1",
+    "SELECT c.submission_id, c.attempts, c.facts, COALESCE(f.flagged, 0) AS flagged, s.osu_id, s.made_at, s.app, s.formula FROM checks c JOIN submissions s ON s.id = c.submission_id LEFT JOIN account_flags f ON f.osu_id = s.osu_id WHERE c.verdict IS NULL AND s.visibility = 'public' AND s.status = 'unverified' ORDER BY c.queued_at, c.submission_id LIMIT 1",
   ).first<Waiting>();
   if (!waiting) {
     return false;
@@ -181,6 +188,7 @@ async function runOne(env: Env, nowS: number): Promise<boolean> {
     app: waiting.app,
     formula: waiting.formula,
     scan,
+    flagged: waiting.flagged,
   };
   const read: Read = (path, version) => gateOf(env).lane(path, version);
   const gathered: Gathered = waiting.facts === null ? {} : JSON.parse(waiting.facts);

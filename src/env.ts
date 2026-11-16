@@ -4,6 +4,7 @@ export interface Env {
   DB: D1Database;
   GATE: DurableObjectNamespace<OsuGate>;
   SUBMISSIONS: R2Bucket;
+  CHECKER: Fetcher;
   OSU_RATE_PER_MINUTE: string;
   DAILY_CEILING: string;
   ACCOUNT_CEILING: string;

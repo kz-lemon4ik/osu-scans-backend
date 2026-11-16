@@ -1,0 +1,225 @@
+import { SELF, createExecutionContext, createScheduledController, env, waitOnExecutionContext } from "cloudflare:test";
+import { describe, expect, it } from "vitest";
+import { mapFacts, runChecks, userFacts } from "../src/checks";
+import type { Env } from "../src/env";
+import worker from "../src/index";
+import { bearer, fakeOsu, scanOf } from "./helpers";
+
+const nowS = () => Math.floor(Date.now() / 1000);
+const passed = { verdict: "passed", notes: [] };
+
+interface Published {
+  id: string;
+  headers: Record<string, string>;
+}
+
+async function published(osuId = 7): Promise<Published> {
+  const headers = await bearer(osuId);
+  const response = await SELF.fetch("https://api.test/api/v1/submissions", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ app: "0.7.27", formula: "2026.1026.0", scan: scanOf(osuId) }),
+  });
+  const { id } = await response.json<{ id: string }>();
+  expect((await SELF.fetch(`https://api.test/api/v1/submissions/${id}/publish`, { method: "POST", headers })).status).toBe(200);
+  return { id, headers };
+}
+
+function checker(reply: (body: Record<string, unknown>) => unknown) {
+  const calls: Record<string, unknown>[] = [];
+  const fetcher = {
+    fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+      const body = await new Request(input, init).json<Record<string, unknown>>();
+      calls.push(body);
+      const answer = await reply(body);
+      return answer instanceof Response ? answer : Response.json(answer);
+    },
+  } as unknown as Fetcher;
+  return { calls, env: { ...env, CHECKER: fetcher } as Env };
+}
+
+async function checkOf(id: string) {
+  return env.DB.prepare("SELECT attempts, verdict, notes, checked_at FROM checks WHERE submission_id = ?")
+    .bind(id)
+    .first<{ attempts: number; verdict: string | null; notes: string | null; checked_at: number | null }>();
+}
+
+async function statusOf(id: string): Promise<string | undefined> {
+  return (await env.DB.prepare("SELECT status FROM submissions WHERE id = ?").bind(id).first<{ status: string }>())?.status;
+}
+
+function md5Of(id: number): string {
+  return id.toString(16).padStart(32, "0");
+}
+
+function mapBody(id: number, overrides: Record<string, unknown> = {}): string {
+  return JSON.stringify({
+    id,
+    checksum: md5Of(id),
+    status: "ranked",
+    max_combo: 800,
+    count_circles: 400,
+    count_sliders: 100,
+    count_spinners: 13,
+    beatmapset: { ranked_date: "2015-01-01T00:00:00Z" },
+    ...overrides,
+  });
+}
+
+async function cache(ids: number[]): Promise<void> {
+  for (const id of ids) {
+    await env.DB.prepare("INSERT INTO maps (beatmap_id, md5, status, body, checked_at) VALUES (?, ?, 'ranked', ?, ?)")
+      .bind(id, md5Of(id), mapBody(id), nowS())
+      .run();
+  }
+}
+
+const facts = { status: "ranked", ranked_date: "2015-01-01T00:00:00Z", max_combo: 800, objects: 513 };
+
+describe("checks", () => {
+  it("reads the facts from osu!'s answers", () => {
+    expect(mapFacts(mapBody(1))).toEqual({ ...facts, checksum: md5Of(1) });
+    expect(mapFacts(mapBody(1, { beatmapset: null, max_combo: null, count_spinners: "13" }))).toEqual({
+      status: "ranked",
+      ranked_date: null,
+      max_combo: null,
+      checksum: md5Of(1),
+      objects: null,
+    });
+    expect(mapFacts("not json")).toBeNull();
+    expect(userFacts(JSON.stringify({ statistics: { pp: 1, global_rank: null, hit_accuracy: 99 } }))).toEqual({
+      pp: 1,
+      global_rank: null,
+      hit_accuracy: 99,
+    });
+    expect(userFacts("{}")).toBeNull();
+  });
+
+  it("publishing queues one check and deleting removes it", async () => {
+    const { id, headers } = await published();
+    expect(await checkOf(id)).toMatchObject({ attempts: 0, verdict: null });
+    await SELF.fetch(`https://api.test/api/v1/submissions/${id}/unpublish`, { method: "POST", headers });
+    await SELF.fetch(`https://api.test/api/v1/submissions/${id}/publish`, { method: "POST", headers });
+    expect((await env.DB.prepare("SELECT COUNT(*) AS count FROM checks").first<{ count: number }>())?.count).toBe(1);
+    expect((await SELF.fetch(`https://api.test/api/v1/submissions/${id}`, { method: "DELETE", headers })).status).toBe(204);
+    expect(await checkOf(id)).toBeNull();
+  });
+
+  it("a passed check verifies the submission", async () => {
+    const { id } = await published();
+    await runChecks(checker(() => passed).env, nowS());
+    expect(await statusOf(id)).toBe("verified");
+    expect(await checkOf(id)).toMatchObject({ verdict: "passed", notes: "[]", checked_at: expect.any(Number) });
+  });
+
+  it("a flagged check keeps it unverified with its notes", async () => {
+    const { id } = await published();
+    const note = { code: "top_total", beatmap_id: null, flag: true, detail: "the scan says 1 pp; its rows give 2 pp" };
+    await runChecks(checker(() => ({ verdict: "flagged", notes: [note] })).env, nowS());
+    expect(await statusOf(id)).toBe("unverified");
+    expect(JSON.parse((await checkOf(id))?.notes ?? "null")).toEqual([note]);
+  });
+
+  it("the checker gets the player and the maps it asks for", async () => {
+    const { id } = await published();
+    await cache([1, 2]);
+    const user = { id: 7, username: "Synthetic", statistics: { pp: 1000, global_rank: 12345, hit_accuracy: 98.1 } };
+    const osu = fakeOsu((url) => (url.pathname === "/api/v2/users/7/osu" ? Response.json(user) : undefined));
+    try {
+      const run = checker((body) => (body.facts ? passed : { need: { user: true, beatmap_ids: [1, 2] } }));
+      await runChecks(run.env, nowS());
+      expect(run.calls).toHaveLength(2);
+      expect(run.calls[0]).toEqual({
+        submission: { id, osu_id: 7, made_at: 1_790_000_000, app: "0.7.27", formula: "2026.1026.0", scan: scanOf(7) },
+      });
+      expect(run.calls[1].facts).toEqual({
+        user: { pp: 1000, global_rank: 12345, hit_accuracy: 98.1 },
+        maps: { "1": { ...facts, checksum: md5Of(1) }, "2": { ...facts, checksum: md5Of(2) } },
+      });
+      expect(await statusOf(id)).toBe("verified");
+    } finally {
+      osu.restore();
+    }
+  });
+
+  it("missing maps are fetched a batch at a time before the check goes on", async () => {
+    const osu = fakeOsu((url) => (url.pathname === "/api/v2/beatmaps" ? Response.json({ beatmaps: [] }) : undefined));
+    try {
+      const { id } = await published();
+      const ids = Array.from({ length: 60 }, (_, index) => 100 + index);
+      const run = checker((body) => (body.facts ? passed : { need: { user: false, beatmap_ids: ids } }));
+      await runChecks(run.env, nowS());
+      expect(run.calls).toHaveLength(1);
+      const asked = osu
+        .apiCalls()
+        .filter((call) => call.url.pathname === "/api/v2/beatmaps")
+        .flatMap((call) => call.url.searchParams.getAll("ids[]").map(Number));
+      expect(asked).toEqual(ids.slice(0, 50));
+      expect(await checkOf(id)).toMatchObject({ verdict: null, attempts: 0 });
+      await cache(ids);
+      await runChecks(run.env, nowS());
+      expect(run.calls).toHaveLength(3);
+      expect(Object.keys((run.calls[2].facts as { maps: object }).maps)).toHaveLength(60);
+      expect(await statusOf(id)).toBe("verified");
+    } finally {
+      osu.restore();
+    }
+  });
+
+  it("a failing checker is tried again and ends failed after five attempts", async () => {
+    const { id } = await published();
+    const run = checker(() => new Response("oops", { status: 500 }));
+    for (let attempt = 1; attempt <= 4; attempt += 1) {
+      await runChecks(run.env, nowS());
+      expect(await checkOf(id)).toMatchObject({ attempts: attempt, verdict: null });
+    }
+    await runChecks(run.env, nowS());
+    const row = await checkOf(id);
+    expect(row).toMatchObject({ attempts: 5, verdict: "failed" });
+    expect(JSON.parse(row?.notes ?? "[]")).toEqual([expect.objectContaining({ code: "checker_failed", flag: true })]);
+    expect(await statusOf(id)).toBe("unverified");
+  });
+
+  it("an odd answer from the checker counts as a failed attempt", async () => {
+    const { id } = await published();
+    const replies: ((body: Record<string, unknown>) => unknown)[] = [
+      () => {
+        throw new Error("down");
+      },
+      () => ({ verdict: "maybe", notes: [] }),
+      () => new Response("not json"),
+      () => ({ need: { user: false, beatmap_ids: [] } }),
+    ];
+    for (const reply of replies) {
+      await runChecks(checker(reply).env, nowS());
+    }
+    expect(await checkOf(id)).toMatchObject({ attempts: 4, verdict: null });
+  });
+
+  it("private, deleted and moderated submissions are not checked or overwritten", async () => {
+    const quiet = await published(7);
+    await SELF.fetch(`https://api.test/api/v1/submissions/${quiet.id}/unpublish`, { method: "POST", headers: quiet.headers });
+    const hidden = await published(8);
+    await env.DB.prepare("UPDATE submissions SET status = 'hidden' WHERE id = ?").bind(hidden.id).run();
+    const run = checker(() => passed);
+    await runChecks(run.env, nowS());
+    expect(run.calls).toHaveLength(0);
+    expect(await checkOf(quiet.id)).toMatchObject({ verdict: null });
+    const raced = await published(9);
+    const racing = checker(async () => {
+      await env.DB.prepare("UPDATE submissions SET status = 'rejected' WHERE id = ?").bind(raced.id).run();
+      return passed;
+    });
+    await runChecks(racing.env, nowS());
+    expect(await statusOf(raced.id)).toBe("rejected");
+    expect(await checkOf(raced.id)).toMatchObject({ verdict: "passed" });
+  });
+
+  it("a cron tick runs one check", async () => {
+    const { id } = await published();
+    const ctx = createExecutionContext();
+    await worker.scheduled(createScheduledController({ cron: "* * * * *" }), env, ctx);
+    await waitOnExecutionContext(ctx);
+    expect(await statusOf(id)).toBe("verified");
+  });
+});

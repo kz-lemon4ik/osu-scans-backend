@@ -3,6 +3,7 @@ import { type GateAnswer, gateOf } from "./gate";
 import { accountOf, bearerOf } from "./auth";
 import { MAX_BODY, lookUp, mapsBody, parseMapsRequest, readLimited } from "./maps";
 import { callback, logout, preflight, redeem, startAppLogin, startLogin, whoAmI } from "./login";
+import { runChecks } from "./checks";
 import { listOwn, removeOwn, setVisibility, submit } from "./submissions";
 import { one, ownForSite, pageOf, player, table } from "./hall";
 
@@ -204,5 +205,9 @@ export default {
       return json({ error: "bad_request" }, 400);
     }
     return answer(await gate.player(route.path, source));
+  },
+
+  async scheduled(_controller, env, ctx): Promise<void> {
+    ctx.waitUntil(runChecks(env, Math.floor(Date.now() / 1000)));
   },
 } satisfies ExportedHandler<Env>;

@@ -17,6 +17,9 @@ export default defineConfig(async () => {
             SITE_URL: "https://site.test",
             OSU_REDIRECT_URI: "https://api.test/api/auth/callback",
           },
+          serviceBindings: {
+            CHECKER: () => Response.json({ verdict: "passed", notes: [] }),
+          },
         },
       }),
     ],

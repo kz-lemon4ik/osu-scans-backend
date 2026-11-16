@@ -276,13 +276,18 @@ export async function setVisibility(
   if (visibility === "public" && row.lost_pp === null) {
     return json({ error: "no_potential_top" }, 409);
   }
-  const statement =
-    visibility === "public"
-      ? env.DB.prepare(
-          "UPDATE submissions SET visibility = 'public', published_at = ? WHERE id = ? RETURNING id, visibility, status",
-        ).bind(nowS, id)
-      : env.DB.prepare("UPDATE submissions SET visibility = 'private' WHERE id = ? RETURNING id, visibility, status").bind(id);
-  return json(await statement.first<Answer>());
+  if (visibility === "private") {
+    return json(
+      await env.DB.prepare("UPDATE submissions SET visibility = 'private' WHERE id = ? RETURNING id, visibility, status").bind(id).first<Answer>(),
+    );
+  }
+  const [published] = await env.DB.batch<Answer>([
+    env.DB.prepare("UPDATE submissions SET visibility = 'public', published_at = ? WHERE id = ? RETURNING id, visibility, status").bind(nowS, id),
+    env.DB.prepare(
+      "INSERT INTO checks (submission_id, queued_at) SELECT ?, ? WHERE EXISTS (SELECT 1 FROM submissions WHERE id = ? AND visibility = 'public') ON CONFLICT(submission_id) DO NOTHING",
+    ).bind(id, nowS, id),
+  ]);
+  return json(published.results[0] ?? null);
 }
 
 export async function removeOwn(request: Request, env: Env, nowS: number, id: string): Promise<Response> {
@@ -297,6 +302,9 @@ export async function removeOwn(request: Request, env: Env, nowS: number, id: st
     return json({ error: "not_found" }, 404);
   }
   await env.SUBMISSIONS.delete(keyOf(id));
-  await env.DB.prepare("DELETE FROM submissions WHERE id = ? AND osu_id = ?").bind(id, osuId).run();
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM checks WHERE submission_id = ?").bind(id),
+    env.DB.prepare("DELETE FROM submissions WHERE id = ? AND osu_id = ?").bind(id, osuId),
+  ]);
   return new Response(null, { status: 204 });
 }

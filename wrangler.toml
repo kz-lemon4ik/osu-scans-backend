@@ -8,12 +8,17 @@ OSU_RATE_PER_MINUTE = "60"
 DAILY_CEILING = "60000"
 ACCOUNT_CEILING = "5000"
 INLINE_CALLS = "10"
+REPLAY_BUDGET_USD = "5"
 SITE_URL = "https://lost.lemon4ik.kz"
 OSU_REDIRECT_URI = "https://lost.lemon4ik.kz/api/auth/callback"
 
 [[services]]
 binding = "CHECKER"
 service = "lost-scores-checker"
+
+[[services]]
+binding = "TGBOT"
+service = "telegram-bot"
 
 [triggers]
 crons = ["* * * * *"]

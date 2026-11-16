@@ -3,6 +3,7 @@ import type { Env } from "./env";
 import { snapshot } from "./facts";
 import { gateOf } from "./gate";
 import { readLimited } from "./maps";
+import { countPut, warn } from "./budget";
 import { forgetUnused } from "./replays";
 import { keyOf } from "./scans";
 
@@ -185,6 +186,7 @@ export async function submit(request: Request, env: Env, nowS: number): Promise<
   const id = randomToken(ID_BYTES);
   const potential = sent.scan.potential ?? null;
   await env.SUBMISSIONS.put(keyOf(id), await gzip(scanText), { httpMetadata: { contentType: "application/gzip" } });
+  await countPut(env, nowS);
   const inserted = await env.DB.batch([
     env.DB.prepare(
       "INSERT INTO submissions (id, osu_id, created_at, made_at, visibility, status, current_pp, potential_pp, lost_pp, global_rank, lost_total, lost_ranked, app, formula, data_hash, size) SELECT ?, ?, ?, ?, 'private', 'unverified', ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM submission_clock WHERE osu_id = ? AND last_at > ?)",
@@ -223,6 +225,7 @@ export async function submit(request: Request, env: Env, nowS: number): Promise<
     const raced = await sameScan(env.DB, osuId, hash);
     return raced ? json(raced) : tooSoon(await waitOf(env.DB, osuId, nowS));
   }
+  await warn(env, nowS);
   return json({ id, visibility: "private", status: "unverified" }, 201);
 }
 

@@ -5,6 +5,9 @@ export interface Env {
   GATE: DurableObjectNamespace<OsuGate>;
   SUBMISSIONS: R2Bucket;
   CHECKER: Fetcher;
+  TGBOT: Fetcher;
+  NOTIFY_SECRET: string;
+  REPLAY_BUDGET_USD: string;
   OSU_RATE_PER_MINUTE: string;
   DAILY_CEILING: string;
   ACCOUNT_CEILING: string;

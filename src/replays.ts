@@ -1,4 +1,5 @@
 import { accountOf, bearerOf, sha256Hex } from "./auth";
+import { countPut, pausedFor, warn } from "./budget";
 import type { Env } from "./env";
 import { readBytes } from "./maps";
 import { type ReplayFile, parseReplay } from "./osr";
@@ -116,8 +117,14 @@ export async function attach(request: Request, env: Env, nowS: number, id: strin
   if (!owned?.held && (owned?.used ?? 0) + bytes.length > QUOTA) {
     return Response.json({ error: "quota" }, { status: 409 });
   }
-  if (!(await env.DB.prepare("SELECT 1 FROM replays WHERE sha256 = ?").bind(sha256).first())) {
+  const fresh = !(await env.DB.prepare("SELECT 1 FROM replays WHERE sha256 = ?").bind(sha256).first());
+  if (fresh) {
+    const wait = await pausedFor(env, nowS, bytes.length);
+    if (wait > 0) {
+      return Response.json({ error: "replays_paused", retry_after: wait }, { status: 503 });
+    }
     await env.SUBMISSIONS.put(replayKey(sha256), bytes, { httpMetadata: { contentType: "application/octet-stream" } });
+    await countPut(env, nowS);
   }
   const previous = await env.DB.prepare("SELECT sha256 FROM submission_replays WHERE submission_id = ? AND row = ?")
     .bind(id, row)
@@ -130,6 +137,9 @@ export async function attach(request: Request, env: Env, nowS: number, id: strin
   ]);
   if (previous && previous.sha256 !== sha256) {
     await forgetUnused(env, [previous.sha256]);
+  }
+  if (fresh) {
+    await warn(env, nowS);
   }
   return Response.json({ sha256 });
 }

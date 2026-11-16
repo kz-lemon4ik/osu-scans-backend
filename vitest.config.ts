@@ -16,9 +16,11 @@ export default defineConfig(async () => {
             INLINE_CALLS: "5",
             SITE_URL: "https://site.test",
             OSU_REDIRECT_URI: "https://api.test/api/auth/callback",
+            NOTIFY_SECRET: "test-notify",
           },
           serviceBindings: {
             CHECKER: () => Response.json({ verdict: "passed", notes: [] }),
+            TGBOT: () => Response.json({ ok: true }),
           },
         },
       }),

@@ -1,0 +1,1 @@
+CREATE TABLE storage_usage (month TEXT PRIMARY KEY, class_a INTEGER NOT NULL DEFAULT 0, alerted TEXT NOT NULL DEFAULT '[]');

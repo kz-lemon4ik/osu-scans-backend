@@ -1,5 +1,5 @@
-import { accountOf, bearerOf, sha256Hex } from "./auth";
-import { countPut, pausedFor, warn } from "./budget";
+import { accountOf, bearerOf, randomToken, sha256Hex } from "./auth";
+import { countPut, pausedFor, takeWrite, warn } from "./budget";
 import type { Env } from "./env";
 import { readBytes } from "./maps";
 import { type ReplayFile, parseReplay } from "./osr";
@@ -27,8 +27,13 @@ const ACRONYMS: [number, string][] = [
 ];
 const RANKED = ACRONYMS.reduce((bits, [bit]) => bits | bit, 0);
 
+const KEY_BYTES = 9;
+const LINK =
+  "INSERT INTO submission_replays (submission_id, row, sha256) SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM submissions WHERE id = ?)";
+const RELINK = " ON CONFLICT(submission_id, row) DO UPDATE SET sha256 = excluded.sha256";
+
 function replayKey(sha256: string): string {
-  return `replays/${sha256}.osr`;
+  return `replays/${sha256}/${randomToken(KEY_BYTES)}.osr`;
 }
 
 function acronymsOf(bits: number): string {
@@ -77,12 +82,12 @@ async function namesOf(db: D1Database, osuId: number): Promise<string[]> {
 export async function forgetUnused(env: Env, files: string[]): Promise<void> {
   for (const sha256 of new Set(files)) {
     const gone = await env.DB.prepare(
-      "DELETE FROM replays WHERE sha256 = ? AND NOT EXISTS (SELECT 1 FROM submission_replays WHERE sha256 = ?) RETURNING sha256",
+      "DELETE FROM replays WHERE sha256 = ? AND NOT EXISTS (SELECT 1 FROM submission_replays WHERE sha256 = ?) RETURNING object_key",
     )
       .bind(sha256, sha256)
-      .first();
+      .first<{ object_key: string }>();
     if (gone) {
-      await env.SUBMISSIONS.delete(replayKey(sha256));
+      await env.SUBMISSIONS.delete(gone.object_key);
     }
   }
 }
@@ -133,40 +138,75 @@ export async function attach(request: Request, env: Env, nowS: number, id: strin
   if (!owned?.held && (owned?.used ?? 0) + bytes.length > QUOTA) {
     return Response.json({ error: "quota" }, { status: 409 });
   }
-  const fresh = !(await env.DB.prepare("SELECT 1 FROM replays WHERE sha256 = ?").bind(sha256).first());
-  if (fresh) {
-    const wait = await pausedFor(env, nowS, bytes.length);
-    if (wait > 0) {
-      return Response.json({ error: "replays_paused", retry_after: wait }, { status: 503 });
-    }
-    await env.SUBMISSIONS.put(replayKey(sha256), bytes, { httpMetadata: { contentType: "application/octet-stream" } });
-    await countPut(env, nowS);
-  }
   const previous = await env.DB.prepare("SELECT sha256 FROM submission_replays WHERE submission_id = ? AND row = ?")
     .bind(id, row)
     .first<{ sha256: string }>();
-  await env.DB.batch([
-    env.DB.prepare("INSERT INTO replays (sha256, size, created_at) VALUES (?, ?, ?) ON CONFLICT(sha256) DO NOTHING").bind(sha256, bytes.length, nowS),
-    env.DB.prepare(
-      "INSERT INTO submission_replays (submission_id, row, sha256) VALUES (?, ?, ?) ON CONFLICT(submission_id, row) DO UPDATE SET sha256 = excluded.sha256",
-    ).bind(id, row, sha256),
-  ]);
+  const linked = await env.DB.prepare(`${LINK} AND EXISTS (SELECT 1 FROM replays WHERE sha256 = ?)${RELINK}`)
+    .bind(id, row, sha256, id, sha256)
+    .run();
+  if (linked.meta.changes === 0) {
+    const stored = await store(env, osuId, nowS, id, row, sha256, bytes);
+    if (stored) {
+      return stored;
+    }
+  }
   if (previous && previous.sha256 !== sha256) {
     await forgetUnused(env, [previous.sha256]);
-  }
-  if (fresh) {
-    await warn(env, nowS);
   }
   return Response.json({ sha256 });
 }
 
+async function store(
+  env: Env,
+  osuId: number,
+  nowS: number,
+  id: string,
+  row: number,
+  sha256: string,
+  bytes: Uint8Array,
+): Promise<Response | null> {
+  if (!(await env.DB.prepare("SELECT 1 FROM submissions WHERE id = ?").bind(id).first())) {
+    return Response.json({ error: "not_found" }, { status: 404 });
+  }
+  const wait = await pausedFor(env, nowS, bytes.length);
+  if (wait > 0) {
+    return Response.json({ error: "replays_paused", retry_after: wait }, { status: 503 });
+  }
+  if (!(await takeWrite(env, osuId, nowS))) {
+    return Response.json({ error: "quota" }, { status: 409 });
+  }
+  const key = replayKey(sha256);
+  await env.SUBMISSIONS.put(key, bytes, { httpMetadata: { contentType: "application/octet-stream" } });
+  await countPut(env, nowS);
+  const [kept, link] = await env.DB.batch([
+    env.DB.prepare("INSERT INTO replays (sha256, size, created_at, object_key) VALUES (?, ?, ?, ?) ON CONFLICT(sha256) DO NOTHING").bind(
+      sha256,
+      bytes.length,
+      nowS,
+      key,
+    ),
+    env.DB.prepare(`${LINK}${RELINK}`).bind(id, row, sha256, id),
+  ]);
+  if (kept.meta.changes === 0) {
+    await env.SUBMISSIONS.delete(key);
+  }
+  if (link.meta.changes === 0) {
+    await forgetUnused(env, [sha256]);
+    return Response.json({ error: "not_found" }, { status: 404 });
+  }
+  if (kept.meta.changes > 0) {
+    await warn(env, nowS);
+  }
+  return null;
+}
+
 export async function serve(env: Env, sha256: string): Promise<Response> {
   const shared = await env.DB.prepare(
-    "SELECT 1 FROM submission_replays r JOIN submissions s ON s.id = r.submission_id WHERE r.sha256 = ? AND s.visibility = 'public' AND s.status IN ('unverified', 'verified') LIMIT 1",
+    "SELECT f.object_key FROM replays f WHERE f.sha256 = ? AND EXISTS (SELECT 1 FROM submission_replays r JOIN submissions s ON s.id = r.submission_id WHERE r.sha256 = f.sha256 AND s.visibility = 'public' AND s.status IN ('unverified', 'verified'))",
   )
     .bind(sha256)
-    .first();
-  const object = shared ? await env.SUBMISSIONS.get(replayKey(sha256)) : null;
+    .first<{ object_key: string }>();
+  const object = shared ? await env.SUBMISSIONS.get(shared.object_key) : null;
   if (!object) {
     return Response.json({ error: "not_found" }, { status: 404 });
   }

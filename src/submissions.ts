@@ -295,15 +295,14 @@ export async function removeOwn(request: Request, env: Env, nowS: number, id: st
     return json({ error: "not_found" }, 404);
   }
   await env.SUBMISSIONS.delete(keyOf(id));
-  const { results } = await env.DB.prepare("SELECT sha256 FROM submission_replays WHERE submission_id = ?").bind(id).all<{ sha256: string }>();
-  await env.DB.batch([
+  const [, unlinked] = await env.DB.batch<{ sha256: string }>([
     env.DB.prepare("DELETE FROM checks WHERE submission_id = ?").bind(id),
-    env.DB.prepare("DELETE FROM submission_replays WHERE submission_id = ?").bind(id),
+    env.DB.prepare("DELETE FROM submission_replays WHERE submission_id = ? RETURNING sha256").bind(id),
     env.DB.prepare("DELETE FROM submissions WHERE id = ? AND osu_id = ?").bind(id, osuId),
   ]);
   await forgetUnused(
     env,
-    results.map((result) => result.sha256),
+    unlinked.results.map((result) => result.sha256),
   );
   return new Response(null, { status: 204 });
 }

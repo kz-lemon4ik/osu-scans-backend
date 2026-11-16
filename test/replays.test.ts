@@ -1,6 +1,9 @@
 import { SELF, env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { saveAccount } from "../src/auth";
+import { MONTHLY_WRITES } from "../src/budget";
+import { attach } from "../src/replays";
+import { removeOwn } from "../src/submissions";
 import { bearer, lostRow, scanOf } from "./helpers";
 import { replayBytes, replayParts } from "./osr-builder";
 
@@ -43,7 +46,75 @@ async function hashOf(bytes: Uint8Array): Promise<string> {
 }
 
 async function storedFiles(): Promise<string[]> {
-  return (await env.SUBMISSIONS.list({ prefix: "replays/" })).objects.map((object) => object.key);
+  return (await env.SUBMISSIONS.list({ prefix: "replays/" })).objects.map((object) => object.key.split("/")[1].replace(/\.osr$/, ""));
+}
+
+async function storedBytes(sha256: string): Promise<Uint8Array | null> {
+  const row = await env.DB.prepare("SELECT object_key FROM replays WHERE sha256 = ?").bind(sha256).first<{ object_key: string }>();
+  const stored = row ? await env.SUBMISSIONS.get(row.object_key) : null;
+  return stored ? new Uint8Array(await stored.arrayBuffer()) : null;
+}
+
+function nowS(): number {
+  return Math.floor(Date.now() / 1000);
+}
+
+function putRequest({ id, headers }: Sent, row: number, body: Uint8Array): Request {
+  return new Request(`https://api.test/api/v1/submissions/${id}/replays/${row}`, { method: "PUT", headers, body });
+}
+
+function deleteRequest({ id, headers }: Sent): Request {
+  return new Request(`https://api.test/api/v1/submissions/${id}`, { method: "DELETE", headers });
+}
+
+async function leftovers(): Promise<unknown> {
+  return env.DB.prepare("SELECT (SELECT COUNT(*) FROM replays) + (SELECT COUNT(*) FROM submission_replays) AS n").first();
+}
+
+function racing(db: D1Database, when: (sql: string) => boolean, before: () => Promise<void>): D1Database {
+  let pending: (() => Promise<void>) | null = before;
+  const fire = async (): Promise<void> => {
+    const hook = pending;
+    pending = null;
+    await hook?.();
+  };
+  const real = new WeakMap<object, D1PreparedStatement>();
+  const wrap = (statement: D1PreparedStatement, sql: string): D1PreparedStatement => {
+    const proxy = new Proxy(statement, {
+      get(target, key) {
+        if (key === "bind") {
+          return (...values: unknown[]) => wrap(target.bind(...values), sql);
+        }
+        if (key === "run" || key === "first" || key === "all" || key === "raw") {
+          return async (...args: unknown[]) => {
+            await fire();
+            return (target[key] as (...rest: unknown[]) => unknown).apply(target, args);
+          };
+        }
+        const value: unknown = Reflect.get(target, key, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    real.set(proxy, statement);
+    return proxy;
+  };
+  return new Proxy(db, {
+    get(target, key) {
+      if (key === "prepare") {
+        return (sql: string) => (when(sql) ? wrap(target.prepare(sql), sql) : target.prepare(sql));
+      }
+      if (key === "batch") {
+        return async (statements: D1PreparedStatement[]) => {
+          if (statements.some((statement) => real.has(statement))) {
+            await fire();
+          }
+          return target.batch(statements.map((statement) => real.get(statement) ?? statement));
+        };
+      }
+      const value: unknown = Reflect.get(target, key, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
 }
 
 const file = replayBytes(replayParts());
@@ -56,9 +127,8 @@ describe("replays", () => {
     const { sha256 } = await first.json<{ sha256: string }>();
     expect(sha256).toBe(await hashOf(file));
     expect((await put(sent, 0, file)).status).toBe(200);
-    expect(await storedFiles()).toEqual([`replays/${sha256}.osr`]);
-    const stored = await env.SUBMISSIONS.get(`replays/${sha256}.osr`);
-    expect(new Uint8Array(await (stored as R2ObjectBody).arrayBuffer())).toEqual(file);
+    expect(await storedFiles()).toEqual([sha256]);
+    expect(await storedBytes(sha256)).toEqual(file);
     expect(await env.DB.prepare("SELECT sha256, size FROM replays").all()).toMatchObject({ results: [{ sha256, size: file.length }] });
   });
 
@@ -138,7 +208,7 @@ describe("replays", () => {
     const { sha256 } = await (await put(first, 0, file)).json<{ sha256: string }>();
     expect((await put(second, 0, file)).status).toBe(200);
     expect((await remove(first)).status).toBe(204);
-    expect(await storedFiles()).toEqual([`replays/${sha256}.osr`]);
+    expect(await storedFiles()).toEqual([sha256]);
     expect((await served(sha256)).status).toBe(200);
     expect((await remove(second)).status).toBe(204);
     expect(await storedFiles()).toEqual([]);
@@ -152,7 +222,7 @@ describe("replays", () => {
     const { sha256 } = await (await put(sent, 0, file)).json<{ sha256: string }>();
     const replaced = await (await put(sent, 0, other)).json<{ sha256: string }>();
     expect(replaced.sha256).not.toBe(sha256);
-    expect(await storedFiles()).toEqual([`replays/${replaced.sha256}.osr`]);
+    expect(await storedFiles()).toEqual([replaced.sha256]);
   });
 
   it("a submission's page shows which lost plays have a replay", async () => {
@@ -187,5 +257,75 @@ describe("replays", () => {
     expect(twice.status).toBe(409);
     expect(await twice.json()).toEqual({ error: "replay_used" });
     expect((await put(sent, 0, file)).status).toBe(200);
+  });
+  it("a file a delete lets go while another scan links it stays downloadable", async () => {
+    const first = await submitted(7);
+    const second = await submitted(7, { made_at: 1_790_000_100 });
+    await publish(second);
+    const { sha256 } = await (await put(first, 0, file)).json<{ sha256: string }>();
+    const deleting = racing(env.DB, (sql) => sql.startsWith("INSERT INTO submission_replays"), async () => {
+      expect((await remove(first)).status).toBe(204);
+    });
+    expect((await attach(putRequest(second, 0, file), { ...env, DB: deleting }, nowS(), second.id, 0)).status).toBe(200);
+    const download = await served(sha256);
+    expect(download.status).toBe(200);
+    expect(new Uint8Array(await download.arrayBuffer())).toEqual(file);
+  });
+
+  it("a replay attached while its submission is deleted leaves nothing behind", async () => {
+    const sent = await submitted(7);
+    const deleting = racing(
+      env.DB,
+      (sql) => sql.startsWith("INSERT INTO submission_replays") && !sql.includes("FROM replays"),
+      async () => {
+        expect((await remove(sent)).status).toBe(204);
+      },
+    );
+    expect((await attach(putRequest(sent, 0, file), { ...env, DB: deleting }, nowS(), sent.id, 0)).status).toBe(404);
+    expect(await storedFiles()).toEqual([]);
+    expect(await leftovers()).toEqual({ n: 0 });
+  });
+
+  it("a replay linked while its submission is deleted goes with it", async () => {
+    const deleted = await submitted(7);
+    const other = await submitted(7, { made_at: 1_790_000_100 });
+    const { sha256 } = await (await put(other, 0, file)).json<{ sha256: string }>();
+    const linking = racing(env.DB, (sql) => sql.startsWith("DELETE FROM submission_replays"), async () => {
+      await env.DB.prepare("INSERT INTO submission_replays (submission_id, row, sha256) VALUES (?, 0, ?)").bind(deleted.id, sha256).run();
+      expect((await remove(other)).status).toBe(204);
+    });
+    expect((await removeOwn(deleteRequest(deleted), { ...env, DB: linking }, nowS(), deleted.id)).status).toBe(204);
+    expect(await storedFiles()).toEqual([]);
+    expect(await leftovers()).toEqual({ n: 0 });
+  });
+
+  it("an account past its monthly writes keeps its new replays waiting", async () => {
+    const sent = await submitted(7);
+    await env.DB.prepare("INSERT INTO replay_writes (osu_id, month, puts) VALUES (7, ?, ?)")
+      .bind(new Date().toISOString().slice(0, 7), MONTHLY_WRITES)
+      .run();
+    const refused = await put(sent, 0, file);
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toEqual({ error: "quota" });
+    expect(await storedFiles()).toEqual([]);
+  });
+
+  it("swapping a play's replay back and forth spends the account's writes", async () => {
+    const sent = await submitted(7);
+    const other = replayBytes(replayParts({ life: "0|1," }));
+    for (const body of [file, other, file, other]) {
+      expect((await put(sent, 0, body)).status).toBe(200);
+    }
+    expect(await env.DB.prepare("SELECT puts FROM replay_writes WHERE osu_id = 7").first()).toEqual({ puts: 4 });
+  });
+
+  it("a stored file links past the allowance, since it needs no write", async () => {
+    const first = await submitted(7);
+    const second = await submitted(7, { made_at: 1_790_000_100 });
+    expect((await put(first, 0, file)).status).toBe(200);
+    await env.DB.prepare("INSERT INTO replay_writes (osu_id, month, puts) VALUES (7, ?, ?) ON CONFLICT(osu_id, month) DO UPDATE SET puts = excluded.puts")
+      .bind(new Date().toISOString().slice(0, 7), MONTHLY_WRITES)
+      .run();
+    expect((await put(second, 0, file)).status).toBe(200);
   });
 });

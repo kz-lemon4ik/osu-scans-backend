@@ -7,6 +7,7 @@ const FREE_CLASS_A = 1_000_000;
 const PER_MILLION_CLASS_A = 4.5;
 const WARN_SHARE = 0.8;
 const PAUSE_RETRY_S = 3600;
+export const MONTHLY_WRITES = 1_000;
 
 export interface Usage {
   bytes: number;
@@ -44,6 +45,15 @@ export async function countPut(env: Env, nowS: number): Promise<void> {
   await env.DB.prepare("INSERT INTO storage_usage (month, class_a) VALUES (?, 1) ON CONFLICT(month) DO UPDATE SET class_a = class_a + 1")
     .bind(monthOf(nowS))
     .run();
+}
+
+export async function takeWrite(env: Env, osuId: number, nowS: number): Promise<boolean> {
+  const { meta } = await env.DB.prepare(
+    "INSERT INTO replay_writes (osu_id, month, puts) VALUES (?, ?, 1) ON CONFLICT(osu_id, month) DO UPDATE SET puts = puts + 1 WHERE puts < ?",
+  )
+    .bind(osuId, monthOf(nowS), MONTHLY_WRITES)
+    .run();
+  return meta.changes > 0;
 }
 
 export async function pausedFor(env: Env, nowS: number, bytes: number): Promise<number> {

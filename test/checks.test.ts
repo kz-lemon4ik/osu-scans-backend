@@ -222,4 +222,53 @@ describe("checks", () => {
     await waitOnExecutionContext(ctx);
     expect(await statusOf(id)).toBe("verified");
   });
+
+  it("oversized notes are stored short and the next check runs", async () => {
+    const first = await published(7);
+    const second = await published(8);
+    await env.DB.prepare("UPDATE checks SET queued_at = queued_at - 10 WHERE submission_id = ?").bind(first.id).run();
+    const flood = Array.from({ length: 3000 }, (_, index) => ({ code: "mods", beatmap_id: index, flag: true, detail: "x".repeat(1000) }));
+    const run = checker((body) => ((body.submission as { id: string }).id === first.id ? { verdict: "flagged", notes: flood } : passed));
+    await runChecks(run.env, nowS());
+    const notes = JSON.parse((await checkOf(first.id))?.notes ?? "[]") as { detail: string }[];
+    expect(notes.length).toBeLessThanOrEqual(100);
+    expect(Math.max(...notes.map((note) => note.detail.length))).toBeLessThanOrEqual(200);
+    await runChecks(run.env, nowS());
+    expect(await statusOf(second.id)).toBe("verified");
+  });
+
+  it("a check waiting for facts goes to the back so the next one runs", async () => {
+    const waiting = await published(7);
+    const ready = await published(8);
+    await env.DB.prepare("UPDATE checks SET queued_at = queued_at - 10 WHERE submission_id = ?").bind(waiting.id).run();
+    const osu = fakeOsu((url) => (url.pathname === "/api/v2/users/7/osu" ? new Response("oops", { status: 500 }) : undefined));
+    try {
+      const run = checker((body) => {
+        const id = (body.submission as { id: string }).id;
+        return id === waiting.id && !body.facts ? { need: { user: true, beatmap_ids: [] } } : passed;
+      });
+      await runChecks(run.env, nowS() + 60);
+      expect(await checkOf(waiting.id)).toMatchObject({ verdict: null, attempts: 0 });
+      await runChecks(run.env, nowS() + 120);
+      expect(await statusOf(ready.id)).toBe("verified");
+    } finally {
+      osu.restore();
+    }
+  });
+
+  it("maps the gate fetches in the same tick let the check finish at once", async () => {
+    const { id } = await published();
+    const osu = fakeOsu((url) =>
+      url.pathname === "/api/v2/beatmaps" ? new Response(`{"beatmaps":[${mapBody(500)}]}`, { headers: { "content-type": "application/json" } }) : undefined,
+    );
+    try {
+      const run = checker((body) => (body.facts ? passed : { need: { user: false, beatmap_ids: [500] } }));
+      await runChecks(run.env, nowS());
+      expect(run.calls).toHaveLength(2);
+      expect((run.calls[1].facts as { maps: Record<string, unknown> }).maps["500"]).toEqual({ ...facts, checksum: md5Of(500) });
+      expect(await statusOf(id)).toBe("verified");
+    } finally {
+      osu.restore();
+    }
+  });
 });

@@ -6,6 +6,8 @@ import { loadScan } from "./submissions";
 const SOURCE = "checker";
 const MAX_ATTEMPTS = 5;
 const MAP_BATCH = 50;
+const MAX_NOTES = 100;
+const MAX_DETAIL = 200;
 
 export interface OsuUser {
   pp: number;
@@ -155,11 +157,23 @@ async function mapsOf(env: Env, ids: number[], nowS: number): Promise<{ maps: Re
   return { maps, pending: lookup.pendingIds };
 }
 
+function bounded(notes: Note[]): Note[] {
+  const short = notes.map((note) => (note.detail.length > MAX_DETAIL ? { ...note, detail: `${note.detail.slice(0, MAX_DETAIL - 3)}...` } : note));
+  if (short.length <= MAX_NOTES) {
+    return short;
+  }
+  const rest = short.slice(MAX_NOTES - 1);
+  return [
+    ...short.slice(0, MAX_NOTES - 1),
+    { code: "more_notes", beatmap_id: null, flag: rest.some((note) => note.flag), detail: `${rest.length} more notes` },
+  ];
+}
+
 async function settle(env: Env, id: string, answer: Verdict, nowS: number): Promise<void> {
   const statements = [
     env.DB.prepare("UPDATE checks SET verdict = ?, notes = ?, checked_at = ? WHERE submission_id = ?").bind(
       answer.verdict,
-      JSON.stringify(answer.notes),
+      JSON.stringify(bounded(answer.notes)),
       nowS,
       id,
     ),
@@ -180,6 +194,18 @@ async function failed(env: Env, waiting: Waiting, nowS: number): Promise<void> {
   await env.DB.prepare("UPDATE checks SET attempts = ?, verdict = 'failed', notes = ?, checked_at = ? WHERE submission_id = ?")
     .bind(attempts, JSON.stringify([note]), nowS, waiting.submission_id)
     .run();
+}
+
+async function wait(env: Env, waiting: Waiting, nowS: number): Promise<void> {
+  await env.DB.prepare("UPDATE checks SET queued_at = ? WHERE submission_id = ?").bind(nowS, waiting.submission_id).run();
+}
+
+async function finish(env: Env, waiting: Waiting, answer: Verdict, nowS: number): Promise<void> {
+  try {
+    await settle(env, waiting.submission_id, answer, nowS);
+  } catch {
+    await failed(env, waiting, nowS);
+  }
 }
 
 export async function runChecks(env: Env, nowS: number): Promise<void> {
@@ -206,27 +232,30 @@ export async function runChecks(env: Env, nowS: number): Promise<void> {
     return failed(env, waiting, nowS);
   }
   if ("verdict" in first) {
-    return settle(env, waiting.submission_id, first, nowS);
+    return finish(env, waiting, first, nowS);
   }
   const facts: Facts = {};
   if (first.need.user) {
     const user = await playerOf(env, waiting.osu_id);
     if (user === undefined) {
-      return;
+      return wait(env, waiting, nowS);
     }
     facts.user = user;
   }
   if (first.need.beatmap_ids.length > 0) {
-    const { maps, pending } = await mapsOf(env, first.need.beatmap_ids, nowS);
-    if (pending.length > 0) {
-      await gateOf(env).enqueue(SOURCE, pending.slice(0, MAP_BATCH), []);
-      return;
+    let found = await mapsOf(env, first.need.beatmap_ids, nowS);
+    if (found.pending.length > 0) {
+      await gateOf(env).enqueue(SOURCE, found.pending.slice(0, MAP_BATCH), []);
+      found = await mapsOf(env, first.need.beatmap_ids, nowS);
+      if (found.pending.length > 0) {
+        return wait(env, waiting, nowS);
+      }
     }
-    facts.maps = maps;
+    facts.maps = found.maps;
   }
   const second = await ask(env, { submission, facts });
   if (!second || !("verdict" in second)) {
     return failed(env, waiting, nowS);
   }
-  return settle(env, waiting.submission_id, second, nowS);
+  return finish(env, waiting, second, nowS);
 }

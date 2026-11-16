@@ -124,12 +124,15 @@ export class OsuGate extends DurableObject<Env> {
 
   async enqueue(source: string, ids: number[], md5s: string[]): Promise<EnqueueAnswer> {
     const { rate, ceiling, accountCeiling, inline } = limits(this.env);
-    const admitted = this.admit(source, ceiling, source === LANE ? Number.POSITIVE_INFINITY : accountCeiling);
-    await this.saveDay();
-    if (!admitted) {
-      return { kind: "busy_today" };
-    }
     const now = Date.now();
+    const keys = [...ids.map((id) => `id:${id}`), ...md5s.map((md5) => `md5:${md5}`)];
+    if (this.adds(source, keys, now)) {
+      const admitted = this.admit(source, ceiling, source === LANE ? Number.POSITIVE_INFINITY : accountCeiling);
+      await this.saveDay();
+      if (!admitted) {
+        return { kind: "busy_today" };
+      }
+    }
     for (const id of ids) {
       this.want(source, "id", String(id), now);
     }
@@ -384,6 +387,13 @@ export class OsuGate extends DurableObject<Env> {
       await this.scheduleCachePurge();
     }
     return { kind: "ok", status: response.status, body };
+  }
+
+  private adds(source: string, keys: string[], now: number): boolean {
+    if ((this.bySource.get(source)?.size ?? 0) >= SOURCE_CAP) {
+      return false;
+    }
+    return keys.some((key) => (this.served.get(key) ?? -Infinity) <= now - SERVED_MS && !this.items.get(key)?.wanted.has(source));
   }
 
   private want(source: string, kind: "id" | "md5", value: string, now: number): void {

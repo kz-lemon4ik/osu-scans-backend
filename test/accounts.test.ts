@@ -56,6 +56,33 @@ describe("accounts", () => {
     expect((await player(await bearer(2))).status).toBe(200);
   });
 
+  it("a scan asking again for maps still in the queue is not charged for them", async () => {
+    osu = fakeOsu(() => new Response("down", { status: 500 }));
+    const heavy = await bearer(1);
+    for (let i = 0; i < Number(env.ACCOUNT_CEILING) + 5; i++) {
+      expect((await maps(heavy)).status).toBe(200);
+    }
+    const more = await SELF.fetch("https://api.test/api/v1/maps", { method: "POST", headers: heavy, body: JSON.stringify({ ids: [2], md5s: [] }) });
+    expect(more.status).toBe(200);
+  });
+
+  it("a scan whose queue is full is not charged for maps that cannot join it yet", async () => {
+    osu = fakeOsu(() => new Response("down", { status: 500 }));
+    const heavy = await bearer(1);
+    const ask = (from: number) =>
+      SELF.fetch("https://api.test/api/v1/maps", {
+        method: "POST",
+        headers: heavy,
+        body: JSON.stringify({ ids: Array.from({ length: 500 }, (_, index) => from + index), md5s: [] }),
+      });
+    for (const from of [1, 501, 1001, 1501]) {
+      expect((await ask(from)).status).toBe(200);
+    }
+    for (let i = 0; i < Number(env.ACCOUNT_CEILING); i++) {
+      expect((await ask(2001)).status).toBe(200);
+    }
+  });
+
   it("keeps one account's player lookups from taking the whole window", async () => {
     osu = fakeOsu((url) => (url.pathname === "/api/v2/beatmaps" ? Response.json({ beatmaps: [] }) : Response.json(user)));
     const heavy = await bearer(1);

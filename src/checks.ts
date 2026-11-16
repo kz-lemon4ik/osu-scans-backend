@@ -8,6 +8,7 @@ const MAP_BATCH = 50;
 const MAX_NOTES = 100;
 const MAX_DETAIL = 200;
 const BEST_PAGE = 100;
+const SCORES_VERSION = "20240529";
 
 export interface OsuUser {
   pp: number;
@@ -28,10 +29,18 @@ export interface BestScore {
   pp: number;
 }
 
+export interface OnlineScore {
+  legacy_total_score: number;
+  mods: string[];
+  pp: number | null;
+  ended_at: string | null;
+}
+
 interface Facts {
   user?: OsuUser | null;
   maps?: Record<string, MapFacts | null>;
   best?: BestScore[] | null;
+  scores?: Record<string, OnlineScore[] | null>;
 }
 
 interface Gathered extends Omit<Facts, "maps"> {
@@ -50,7 +59,7 @@ interface Verdict {
   notes: Note[];
 }
 
-type Answer = { need: { user: boolean; beatmap_ids: number[]; best: boolean } } | Verdict;
+type Answer = { need: { user: boolean; beatmap_ids: number[]; best: boolean; scores: number[] } } | Verdict;
 
 interface Waiting {
   submission_id: string;
@@ -106,6 +115,32 @@ export function userFacts(body: string): OsuUser | null {
   return { pp, global_rank: numberOrNull(statistics.global_rank), hit_accuracy: accuracy };
 }
 
+export function scoresOf(body: string): OnlineScore[] | null {
+  const scores = parsed(body)?.scores;
+  if (!Array.isArray(scores)) {
+    return null;
+  }
+  return scores.flatMap((value) => {
+    const score = fieldsOf(value);
+    if (!score) {
+      return [];
+    }
+    const mods = Array.isArray(score.mods) ? score.mods.map((mod) => fieldsOf(mod)?.acronym) : [];
+    return [
+      {
+        legacy_total_score: numberOrNull(score.legacy_total_score) ?? 0,
+        mods: mods.filter((acronym) => typeof acronym === "string"),
+        pp: numberOrNull(score.pp),
+        ended_at: typeof score.ended_at === "string" ? score.ended_at : null,
+      },
+    ];
+  });
+}
+
+function idsOk(value: unknown): value is number[] {
+  return Array.isArray(value) && value.every((id) => Number.isInteger(id));
+}
+
 function noteOk(value: unknown): boolean {
   const note = fieldsOf(value);
   return (
@@ -124,10 +159,10 @@ function answerOf(value: unknown): Answer | null {
     need &&
     typeof need.user === "boolean" &&
     (need.best === undefined || typeof need.best === "boolean") &&
-    Array.isArray(need.beatmap_ids) &&
-    need.beatmap_ids.every((id) => Number.isInteger(id))
+    idsOk(need.beatmap_ids) &&
+    (need.scores === undefined || idsOk(need.scores))
   ) {
-    return { need: { user: need.user, beatmap_ids: need.beatmap_ids as number[], best: need.best === true } };
+    return { need: { user: need.user, beatmap_ids: need.beatmap_ids, best: need.best === true, scores: need.scores ?? [] } };
   }
   if (answer && (answer.verdict === "passed" || answer.verdict === "flagged") && Array.isArray(answer.notes) && answer.notes.every(noteOk)) {
     return { verdict: answer.verdict, notes: answer.notes as Note[] };
@@ -203,6 +238,18 @@ async function gatherBest(env: Env, osuId: number, gathered: Gathered): Promise<
   }
   gathered.best = second === null ? null : [...gathered.firstPage, ...second.plays];
   delete gathered.firstPage;
+  return true;
+}
+
+async function gatherScores(env: Env, osuId: number, ids: number[], gathered: Gathered): Promise<boolean> {
+  const scores = (gathered.scores ??= {});
+  for (const id of ids.filter((wanted) => !Object.hasOwn(scores, String(wanted)))) {
+    const answer = await gateOf(env).lane(`/beatmaps/${id}/scores/users/${osuId}/all?ruleset=osu`, SCORES_VERSION);
+    if (answer.kind !== "ok" || (answer.status !== 200 && answer.status !== 404)) {
+      return false;
+    }
+    scores[String(id)] = answer.status === 404 ? null : scoresOf(answer.body);
+  }
   return true;
 }
 
@@ -314,6 +361,9 @@ export async function runChecks(env: Env, nowS: number): Promise<void> {
     gathered.user = user;
   }
   if (first.need.best && !(await gatherBest(env, waiting.osu_id, gathered))) {
+    return wait(env, waiting, nowS, gathered);
+  }
+  if (first.need.scores.length > 0 && !(await gatherScores(env, waiting.osu_id, first.need.scores, gathered))) {
     return wait(env, waiting, nowS, gathered);
   }
   const facts = factsOf(gathered);

@@ -8,7 +8,7 @@ import {
   waitOnExecutionContext,
 } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import { mapFacts, runChecks, userFacts } from "../src/checks";
+import { mapFacts, runChecks, scoresOf, userFacts } from "../src/checks";
 import type { Env } from "../src/env";
 import { type OsuGate, gateOf } from "../src/gate";
 import worker from "../src/index";
@@ -75,6 +75,22 @@ function mapBody(id: number, overrides: Record<string, unknown> = {}): string {
   });
 }
 
+function allScores(osuId: number, scores: (map: number) => unknown[] | undefined) {
+  return fakeOsu((url) => {
+    const map = url.pathname.match(new RegExp(`^/api/v2/beatmaps/(\\d+)/scores/users/${osuId}/all$`))?.[1];
+    const found = map === undefined ? undefined : scores(Number(map));
+    return found === undefined ? undefined : Response.json({ scores: found });
+  });
+}
+
+function scoresWanted(maps: number[]) {
+  return (body: Record<string, unknown>) => {
+    const known = ((body.facts ?? {}) as { scores?: Record<string, unknown> }).scores ?? {};
+    const missing = maps.filter((map) => !Object.hasOwn(known, String(map)));
+    return missing.length === 0 ? passed : { need: { user: false, beatmap_ids: [], best: false, scores: missing } };
+  };
+}
+
 async function later(): Promise<void> {
   await runInDurableObject(gateOf(env), async (_: OsuGate, state) => {
     await state.storage.put("lane", 0);
@@ -110,6 +126,22 @@ describe("checks", () => {
       hit_accuracy: 99,
     });
     expect(userFacts("{}")).toBeNull();
+    expect(
+      scoresOf(
+        JSON.stringify({
+          scores: [
+            { id: 1, legacy_total_score: 5_000_000, total_score: 900_000, mods: [{ acronym: "HD" }, { acronym: "CL" }], pp: 250.5, ended_at: "2024-01-02T03:04:05Z" },
+            { id: 2, total_score: 950_000, mods: [{ acronym: "DT", settings: { speed_change: 1.5 } }, { nope: 1 }], pp: null },
+          ],
+        }),
+      ),
+    ).toEqual([
+      { legacy_total_score: 5_000_000, mods: ["HD", "CL"], pp: 250.5, ended_at: "2024-01-02T03:04:05Z" },
+      { legacy_total_score: 0, mods: ["DT"], pp: null, ended_at: null },
+    ]);
+    for (const odd of ["not json", "[]", "{}", JSON.stringify({ scores: "none" })]) {
+      expect(scoresOf(odd)).toBeNull();
+    }
   });
 
   it("publishing queues one check and deleting removes it", async () => {
@@ -365,6 +397,84 @@ describe("checks", () => {
       await runChecks(run.env, nowS());
       expect(run.calls.at(-1)?.facts).toEqual({ best: null });
       expect(osu.apiCalls().map((call) => call.url.searchParams.get("offset"))).toEqual(["0"]);
+      expect(await statusOf(id)).toBe("verified");
+    } finally {
+      osu.restore();
+    }
+  });
+
+  it("the checker gets the scores on the maps it asks for", async () => {
+    const { id } = await published();
+    const stable = (total: number, mods: string[]) => ({
+      id: total,
+      legacy_total_score: total,
+      total_score: 900_000,
+      mods: mods.map((acronym) => ({ acronym })),
+      pp: 250.5,
+      ended_at: "2024-01-02T03:04:05Z",
+    });
+    const osu = allScores(7, (map) =>
+      map === 11 ? [stable(5_000_000, ["HD", "CL"])] : map === 12 ? [stable(4_000_000, ["CL"]), { mods: [{ acronym: "HD" }], pp: 300 }] : undefined,
+    );
+    try {
+      const run = checker(scoresWanted([11, 12]));
+      await runChecks(run.env, nowS());
+      expect(await statusOf(id)).toBe("unverified");
+      await later();
+      await runChecks(run.env, nowS() + 60);
+      expect(run.calls.at(-1)?.facts).toEqual({
+        scores: {
+          "11": [{ legacy_total_score: 5_000_000, mods: ["HD", "CL"], pp: 250.5, ended_at: "2024-01-02T03:04:05Z" }],
+          "12": [
+            { legacy_total_score: 4_000_000, mods: ["CL"], pp: 250.5, ended_at: "2024-01-02T03:04:05Z" },
+            { legacy_total_score: 0, mods: ["HD"], pp: 300, ended_at: null },
+          ],
+        },
+      });
+      expect(osu.apiCalls().map((call) => [call.url.pathname, call.url.searchParams.get("ruleset"), call.version])).toEqual([
+        ["/api/v2/beatmaps/11/scores/users/7/all", "osu", "20240529"],
+        ["/api/v2/beatmaps/12/scores/users/7/all", "osu", "20240529"],
+      ]);
+      expect(await statusOf(id)).toBe("verified");
+    } finally {
+      osu.restore();
+    }
+  });
+
+  it("a check asking for ten maps finishes over several ticks", async () => {
+    const first = await published(7);
+    const other = await published(8);
+    await env.DB.prepare("UPDATE checks SET queued_at = queued_at - 10 WHERE submission_id = ?").bind(first.id).run();
+    const maps = Array.from({ length: 10 }, (_, index) => 20 + index);
+    const osu = allScores(7, () => []);
+    try {
+      const wanted = scoresWanted(maps);
+      const run = checker((body) => ((body.submission as { id: string }).id === other.id ? passed : wanted(body)));
+      await runChecks(run.env, nowS() + 60);
+      await later();
+      await runChecks(run.env, nowS() + 120);
+      expect(await statusOf(other.id)).toBe("verified");
+      for (let tick = 2; tick <= maps.length; tick++) {
+        expect(await statusOf(first.id)).toBe("unverified");
+        await later();
+        await runChecks(run.env, nowS() + 60 * (tick + 1));
+      }
+      expect(osu.apiCalls().map((call) => Number(call.url.pathname.split("/")[4]))).toEqual(maps);
+      const complete = run.calls.filter((call) => Object.keys(((call.facts ?? {}) as { scores?: object }).scores ?? {}).length === maps.length);
+      expect(complete).toHaveLength(1);
+      expect(await statusOf(first.id)).toBe("verified");
+    } finally {
+      osu.restore();
+    }
+  });
+
+  it("a map osu! answers 404 for reaches the checker as null", async () => {
+    const { id } = await published();
+    const osu = fakeOsu(() => undefined);
+    try {
+      const run = checker(scoresWanted([13]));
+      await runChecks(run.env, nowS());
+      expect(run.calls.at(-1)?.facts).toEqual({ scores: { "13": null } });
       expect(await statusOf(id)).toBe("verified");
     } finally {
       osu.restore();

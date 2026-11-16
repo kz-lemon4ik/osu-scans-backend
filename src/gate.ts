@@ -57,6 +57,8 @@ const DAY_FLUSH = 100;
 const MINUTE_MS = 60_000;
 const LOGINS_PER_MINUTE = 10;
 const PLAYER_CALLS_PER_MINUTE = 6;
+const LANE_GAP_MS = 30_000;
+const LANE_FREE_SLOTS = PLAYER_HEADROOM + 10;
 const MD5 = /^[0-9a-f]{32}$/;
 
 export function limits(env: Env): { rate: number; ceiling: number; accountCeiling: number; inline: number } {
@@ -79,6 +81,8 @@ export function limits(env: Env): { rate: number; ceiling: number; accountCeilin
   return { rate, ceiling, accountCeiling, inline };
 }
 
+export const LANE = "checker";
+
 export function gateOf(env: Env): DurableObjectStub<OsuGate> {
   return env.GATE.get(env.GATE.idFromName("osu"));
 }
@@ -100,6 +104,7 @@ export class OsuGate extends DurableObject<Env> {
   private logins: number[] = [];
   private running = false;
   private playerCalls = new Map<string, number[]>();
+  private laneAt = 0;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -111,6 +116,7 @@ export class OsuGate extends DurableObject<Env> {
       ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS usage (source TEXT PRIMARY KEY, count INTEGER NOT NULL)");
       this.calls = (await ctx.storage.get<number[]>("calls")) ?? [];
       this.day = (await ctx.storage.get<Day>("day")) ?? { date: "", count: 0 };
+      this.laneAt = (await ctx.storage.get<number>("lane")) ?? 0;
     });
   }
 
@@ -120,7 +126,7 @@ export class OsuGate extends DurableObject<Env> {
 
   async enqueue(source: string, ids: number[], md5s: string[]): Promise<EnqueueAnswer> {
     const { rate, ceiling, accountCeiling, inline } = limits(this.env);
-    const admitted = this.admit(source, ceiling, accountCeiling);
+    const admitted = this.admit(source, ceiling, source === LANE ? Number.POSITIVE_INFINITY : accountCeiling);
     await this.saveDay();
     if (!admitted) {
       return { kind: "busy_today" };
@@ -221,17 +227,20 @@ export class OsuGate extends DurableObject<Env> {
 
   private async run(batch: Batch, now: number): Promise<Step> {
     const { rate } = limits(this.env);
-    const token = await this.ctx.storage.get<Token>("token");
-    const fresh = token !== undefined && token.expiresAt - TOKEN_MARGIN_MS > now;
-    const wait = await this.takeSlots(fresh ? 1 : 2, now, rate - PLAYER_HEADROOM, rate);
+    const token = await this.freshToken(now);
+    const lane = batch.source === LANE;
+    const wait = await this.takeSlots(token ? 1 : 2, now, rate - (lane ? LANE_FREE_SLOTS : PLAYER_HEADROOM), rate);
     if (wait > 0) {
       return { kind: "later", at: now + wait };
+    }
+    if (lane) {
+      await this.laneTaken(now);
     }
     this.turn += 1;
     this.turns.set(batch.source, this.turn);
     const values = batch.keys.map((key) => this.items.get(key)?.value ?? "");
     try {
-      const value = fresh ? token.value : await this.renewToken(now);
+      const value = token ? token.value : await this.renewToken(now);
       const path = batch.byId
         ? `/beatmaps?${values.map((id) => `ids[]=${id}`).join("&")}`
         : `/beatmaps/lookup?checksum=${values[0]}`;
@@ -279,29 +288,73 @@ export class OsuGate extends DurableObject<Env> {
     }
     const now = Date.now();
     this.purgeCache(now);
-    const cached = this.ctx.storage.sql
-      .exec<{ status: number; body: string }>("SELECT status, body FROM cache WHERE path = ?", path)
-      .toArray()[0];
+    const cached = this.cached(path);
     if (cached) {
-      return { kind: "ok", status: cached.status, body: cached.body };
+      return cached;
     }
     const recent = (this.playerCalls.get(source) ?? []).filter((at) => at > now - MINUTE_MS);
     if (recent.length >= PLAYER_CALLS_PER_MINUTE) {
       this.playerCalls.set(source, recent);
       return { kind: "busy", retryAfter: Math.max(1, Math.ceil((recent[0] + MINUTE_MS - now) / 1000)) };
     }
-    const token = await this.ctx.storage.get<Token>("token");
-    const fresh = token !== undefined && token.expiresAt - TOKEN_MARGIN_MS > now;
-    const wait = await this.takeSlots(fresh ? 1 : 2, now, rate, rate);
+    const token = await this.freshToken(now);
+    const wait = await this.takeSlots(token ? 1 : 2, now, rate, rate);
     if (wait > 0) {
       return { kind: "busy", retryAfter: Math.max(1, Math.ceil(wait / 1000)) };
     }
     recent.push(now);
     this.playerCalls.set(source, recent);
+    return this.fetchCached(path, undefined, token, now);
+  }
+
+  async lane(path: string, version?: string): Promise<GateAnswer> {
+    const { rate, ceiling } = limits(this.env);
+    const admitted = this.admit(LANE, ceiling, Number.POSITIVE_INFINITY);
+    await this.saveDay();
+    if (!admitted) {
+      return { kind: "busy_today" };
+    }
+    const now = Date.now();
+    this.purgeCache(now);
+    const cached = this.cached(path);
+    if (cached) {
+      return cached;
+    }
+    const queued = [...this.bySource.keys()].some((source) => source !== LANE);
+    const gap = Math.max(this.laneAt + LANE_GAP_MS - now, queued ? NEXT_RUN_MS : 0);
+    if (gap > 0) {
+      return { kind: "busy", retryAfter: Math.max(1, Math.ceil(gap / 1000)) };
+    }
+    const token = await this.freshToken(now);
+    const wait = await this.takeSlots(token ? 1 : 2, now, rate - LANE_FREE_SLOTS, rate);
+    if (wait > 0) {
+      return { kind: "busy", retryAfter: Math.max(1, Math.ceil(wait / 1000)) };
+    }
+    await this.laneTaken(now);
+    return this.fetchCached(path, version, token, now);
+  }
+
+  private cached(path: string): GateAnswer | undefined {
+    const row = this.ctx.storage.sql
+      .exec<{ status: number; body: string }>("SELECT status, body FROM cache WHERE path = ?", path)
+      .toArray()[0];
+    return row ? { kind: "ok", status: row.status, body: row.body } : undefined;
+  }
+
+  private async freshToken(now: number): Promise<Token | undefined> {
+    const token = await this.ctx.storage.get<Token>("token");
+    return token !== undefined && token.expiresAt - TOKEN_MARGIN_MS > now ? token : undefined;
+  }
+
+  private async laneTaken(now: number): Promise<void> {
+    this.laneAt = now;
+    await this.ctx.storage.put("lane", now);
+  }
+
+  private async fetchCached(path: string, version: string | undefined, token: Token | undefined, now: number): Promise<GateAnswer> {
     let response: Response;
     try {
-      const value = fresh ? token.value : await this.renewToken(now);
-      response = await getApi(path, value);
+      response = await getApi(path, token ? token.value : await this.renewToken(now), version);
     } catch {
       return { kind: "unavailable" };
     }
@@ -364,9 +417,13 @@ export class OsuGate extends DurableObject<Env> {
     let best: string | null = null;
     let readyAt = Infinity;
     for (const [source, keys] of this.bySource) {
+      if (source === LANE && this.bySource.size > 1) {
+        continue;
+      }
+      const opensAt = source === LANE ? this.laneAt + LANE_GAP_MS : 0;
       let ready = false;
       for (const key of keys) {
-        const at = this.items.get(key)?.nextAt ?? Infinity;
+        const at = Math.max(this.items.get(key)?.nextAt ?? Infinity, opensAt);
         if (at <= now) {
           ready = true;
           break;

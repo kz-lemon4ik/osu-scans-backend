@@ -1,7 +1,16 @@
-import { SELF, createExecutionContext, createScheduledController, env, waitOnExecutionContext } from "cloudflare:test";
+import {
+  SELF,
+  abortAllDurableObjects,
+  createExecutionContext,
+  createScheduledController,
+  env,
+  runInDurableObject,
+  waitOnExecutionContext,
+} from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { mapFacts, runChecks, userFacts } from "../src/checks";
 import type { Env } from "../src/env";
+import { type OsuGate, gateOf } from "../src/gate";
 import worker from "../src/index";
 import { bearer, fakeOsu, scanOf } from "./helpers";
 
@@ -64,6 +73,14 @@ function mapBody(id: number, overrides: Record<string, unknown> = {}): string {
     beatmapset: { ranked_date: "2015-01-01T00:00:00Z" },
     ...overrides,
   });
+}
+
+async function later(): Promise<void> {
+  await runInDurableObject(gateOf(env), async (_: OsuGate, state) => {
+    await state.storage.put("lane", 0);
+    state.storage.sql.exec("DELETE FROM cache");
+  });
+  await abortAllDurableObjects();
 }
 
 async function cache(ids: number[]): Promise<void> {
@@ -288,8 +305,11 @@ describe("checks", () => {
       });
       try {
         const run = checker((body) => (body.facts ? passed : { need: { user: false, beatmap_ids: [], best: true } }));
-        await runChecks(run.env, nowS());
-        const best = (run.calls[1].facts as { best: { beatmap_id: number; pp: number }[] }).best;
+        for (let tick = 0; tick < offsets.length; tick++) {
+          await later();
+          await runChecks(run.env, nowS());
+        }
+        const best = (run.calls.at(-1)?.facts as { best: { beatmap_id: number; pp: number }[] }).best;
         expect(best).toHaveLength(total);
         expect(best[0]).toEqual({ beatmap_id: 5000, pp: 300 });
         const asked = osu.apiCalls().filter((call) => call.url.pathname === `/api/v2/users/${osuId}/scores/best`);
@@ -298,6 +318,56 @@ describe("checks", () => {
       } finally {
         osu.restore();
       }
+    }
+  });
+
+  it("a check keeps the facts it has when the gate forgets them", async () => {
+    const { id } = await published();
+    const user = { id: 7, username: "Synthetic", statistics: { pp: 1000, global_rank: 12345, hit_accuracy: 98.1 } };
+    const page = (count: number, start: number) =>
+      Array.from({ length: count }, (_, index) => ({ id: start + index, pp: 300 - (start + index) / 10, beatmap: { id: 5000 + start + index } }));
+    const osu = fakeOsu((url) => {
+      if (url.pathname === "/api/v2/users/7/osu") {
+        return Response.json(user);
+      }
+      if (url.pathname === "/api/v2/users/7/scores/best") {
+        return Response.json(url.searchParams.get("offset") === "0" ? page(100, 0) : page(20, 100));
+      }
+      return undefined;
+    });
+    try {
+      const run = checker((body) => {
+        const known = (body.facts ?? {}) as { user?: unknown; best?: unknown };
+        return known.user && known.best ? passed : { need: { user: !known.user, beatmap_ids: [], best: !known.best } };
+      });
+      const asked = () => osu.apiCalls().map((call) => `${call.url.pathname}${call.url.searchParams.has("offset") ? `@${call.url.searchParams.get("offset")}` : ""}`);
+      await runChecks(run.env, nowS());
+      expect(asked()).toEqual(["/api/v2/users/7/osu"]);
+      expect(await statusOf(id)).toBe("unverified");
+      await later();
+      await runChecks(run.env, nowS() + 60);
+      expect(asked()).toEqual(["/api/v2/users/7/osu", "/api/v2/users/7/scores/best@0"]);
+      await later();
+      await runChecks(run.env, nowS() + 120);
+      expect(asked()).toEqual(["/api/v2/users/7/osu", "/api/v2/users/7/scores/best@0", "/api/v2/users/7/scores/best@100"]);
+      expect((run.calls.at(-1)?.facts as { best: unknown[] }).best).toHaveLength(120);
+      expect(await statusOf(id)).toBe("verified");
+    } finally {
+      osu.restore();
+    }
+  });
+
+  it("a player osu! does not know reaches the checker with no best scores", async () => {
+    const { id } = await published();
+    const osu = fakeOsu(() => undefined);
+    try {
+      const run = checker((body) => (body.facts ? passed : { need: { user: false, beatmap_ids: [], best: true } }));
+      await runChecks(run.env, nowS());
+      expect(run.calls.at(-1)?.facts).toEqual({ best: null });
+      expect(osu.apiCalls().map((call) => call.url.searchParams.get("offset"))).toEqual(["0"]);
+      expect(await statusOf(id)).toBe("verified");
+    } finally {
+      osu.restore();
     }
   });
 });

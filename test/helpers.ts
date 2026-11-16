@@ -6,6 +6,7 @@ export interface OsuCall {
   url: URL;
   method: string;
   authorization: string | null;
+  version: string | null;
   signal: AbortSignal | null;
   body: string;
 }
@@ -23,6 +24,7 @@ export function fakeOsu(route: OsuRoute) {
       url,
       method: request.method,
       authorization: request.headers.get("authorization"),
+      version: request.headers.get("x-api-version"),
       signal: init?.signal ?? null,
       body,
     });

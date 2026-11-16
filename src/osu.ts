@@ -38,12 +38,13 @@ export async function requestToken(clientId: string, clientSecret: string, now: 
   return { value: data.access_token, expiresAt: now + data.expires_in * 1000 };
 }
 
-export function getApi(path: string, token: string): Promise<Response> {
+export function getApi(path: string, token: string, version?: string): Promise<Response> {
   return fetch(`${OSU_ORIGIN}/api/v2${path}`, {
     headers: {
       accept: "application/json",
       authorization: `Bearer ${token}`,
       "user-agent": USER_AGENT,
+      ...(version === undefined ? {} : { "x-api-version": version }),
     },
     signal: AbortSignal.timeout(TIMEOUT_MS),
   });

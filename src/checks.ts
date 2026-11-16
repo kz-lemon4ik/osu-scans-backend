@@ -1,9 +1,8 @@
 import type { Env } from "./env";
-import { gateOf } from "./gate";
+import { LANE, gateOf } from "./gate";
 import { lookUp } from "./maps";
 import { loadScan } from "./submissions";
 
-const SOURCE = "checker";
 const MAX_ATTEMPTS = 5;
 const MAP_BATCH = 50;
 const MAX_NOTES = 100;
@@ -35,6 +34,10 @@ interface Facts {
   best?: BestScore[] | null;
 }
 
+interface Gathered extends Omit<Facts, "maps"> {
+  firstPage?: BestScore[];
+}
+
 interface Note {
   code: string;
   beatmap_id: number | null;
@@ -52,6 +55,7 @@ type Answer = { need: { user: boolean; beatmap_ids: number[]; best: boolean } } 
 interface Waiting {
   submission_id: string;
   attempts: number;
+  facts: string | null;
   osu_id: number;
   made_at: number;
   app: string;
@@ -145,7 +149,7 @@ async function ask(env: Env, body: unknown): Promise<Answer | null> {
 }
 
 async function playerOf(env: Env, osuId: number): Promise<OsuUser | null | undefined> {
-  const answer = await gateOf(env).player(`/users/${osuId}/osu?key=id`, SOURCE);
+  const answer = await gateOf(env).lane(`/users/${osuId}/osu?key=id`);
   if (answer.kind !== "ok") {
     return undefined;
   }
@@ -173,26 +177,37 @@ function pageOf(body: string): { plays: BestScore[]; size: number } | null {
   return { plays, size: scores.length };
 }
 
-async function bestOf(env: Env, osuId: number): Promise<BestScore[] | null | undefined> {
-  const plays: BestScore[] = [];
-  for (const offset of [0, BEST_PAGE]) {
-    const answer = await gateOf(env).player(`/users/${osuId}/scores/best?mode=osu&limit=${BEST_PAGE}&offset=${offset}`, SOURCE);
-    if (answer.kind !== "ok" || (answer.status !== 200 && answer.status !== 404)) {
-      return undefined;
-    }
-    if (answer.status === 404) {
-      return null;
-    }
-    const page = pageOf(answer.body);
-    if (page === null) {
-      return undefined;
-    }
-    plays.push(...page.plays);
-    if (page.size < BEST_PAGE) {
-      break;
-    }
+async function pageAt(env: Env, osuId: number, offset: number): Promise<{ plays: BestScore[]; size: number } | null | undefined> {
+  const answer = await gateOf(env).lane(`/users/${osuId}/scores/best?mode=osu&limit=${BEST_PAGE}&offset=${offset}`);
+  if (answer.kind !== "ok" || (answer.status !== 200 && answer.status !== 404)) {
+    return undefined;
   }
-  return plays;
+  return answer.status === 404 ? null : (pageOf(answer.body) ?? undefined);
+}
+
+async function gatherBest(env: Env, osuId: number, gathered: Gathered): Promise<boolean> {
+  if (gathered.firstPage === undefined) {
+    const first = await pageAt(env, osuId, 0);
+    if (first === undefined) {
+      return false;
+    }
+    if (first === null || first.size < BEST_PAGE) {
+      gathered.best = first?.plays ?? null;
+      return true;
+    }
+    gathered.firstPage = first.plays;
+  }
+  const second = await pageAt(env, osuId, BEST_PAGE);
+  if (second === undefined) {
+    return false;
+  }
+  gathered.best = second === null ? null : [...gathered.firstPage, ...second.plays];
+  delete gathered.firstPage;
+  return true;
+}
+
+function factsOf({ firstPage, ...facts }: Gathered): Facts {
+  return facts;
 }
 
 async function mapsOf(env: Env, ids: number[], nowS: number): Promise<{ maps: Record<string, MapFacts | null>; pending: number[] }> {
@@ -249,8 +264,10 @@ async function failed(env: Env, waiting: Waiting, nowS: number): Promise<void> {
     .run();
 }
 
-async function wait(env: Env, waiting: Waiting, nowS: number): Promise<void> {
-  await env.DB.prepare("UPDATE checks SET queued_at = ? WHERE submission_id = ?").bind(nowS, waiting.submission_id).run();
+async function wait(env: Env, waiting: Waiting, nowS: number, gathered: Gathered): Promise<void> {
+  await env.DB.prepare("UPDATE checks SET queued_at = ?, facts = ? WHERE submission_id = ?")
+    .bind(nowS, JSON.stringify(gathered), waiting.submission_id)
+    .run();
 }
 
 async function finish(env: Env, waiting: Waiting, answer: Verdict, nowS: number): Promise<void> {
@@ -263,7 +280,7 @@ async function finish(env: Env, waiting: Waiting, answer: Verdict, nowS: number)
 
 export async function runChecks(env: Env, nowS: number): Promise<void> {
   const waiting = await env.DB.prepare(
-    "SELECT c.submission_id, c.attempts, s.osu_id, s.made_at, s.app, s.formula FROM checks c JOIN submissions s ON s.id = c.submission_id WHERE c.verdict IS NULL AND s.visibility = 'public' AND s.status = 'unverified' ORDER BY c.queued_at, c.submission_id LIMIT 1",
+    "SELECT c.submission_id, c.attempts, c.facts, s.osu_id, s.made_at, s.app, s.formula FROM checks c JOIN submissions s ON s.id = c.submission_id WHERE c.verdict IS NULL AND s.visibility = 'public' AND s.status = 'unverified' ORDER BY c.queued_at, c.submission_id LIMIT 1",
   ).first<Waiting>();
   if (!waiting) {
     return;
@@ -280,35 +297,33 @@ export async function runChecks(env: Env, nowS: number): Promise<void> {
     formula: waiting.formula,
     scan,
   };
-  const first = await ask(env, { submission });
+  const gathered: Gathered = waiting.facts === null ? {} : JSON.parse(waiting.facts);
+  const known = factsOf(gathered);
+  const first = await ask(env, Object.keys(known).length > 0 ? { submission, facts: known } : { submission });
   if (!first) {
     return failed(env, waiting, nowS);
   }
   if ("verdict" in first) {
     return finish(env, waiting, first, nowS);
   }
-  const facts: Facts = {};
   if (first.need.user) {
     const user = await playerOf(env, waiting.osu_id);
     if (user === undefined) {
-      return wait(env, waiting, nowS);
+      return wait(env, waiting, nowS, gathered);
     }
-    facts.user = user;
+    gathered.user = user;
   }
-  if (first.need.best) {
-    const best = await bestOf(env, waiting.osu_id);
-    if (best === undefined) {
-      return wait(env, waiting, nowS);
-    }
-    facts.best = best;
+  if (first.need.best && !(await gatherBest(env, waiting.osu_id, gathered))) {
+    return wait(env, waiting, nowS, gathered);
   }
+  const facts = factsOf(gathered);
   if (first.need.beatmap_ids.length > 0) {
     let found = await mapsOf(env, first.need.beatmap_ids, nowS);
     if (found.pending.length > 0) {
-      await gateOf(env).enqueue(SOURCE, found.pending.slice(0, MAP_BATCH), []);
+      await gateOf(env).enqueue(LANE, found.pending.slice(0, MAP_BATCH), []);
       found = await mapsOf(env, first.need.beatmap_ids, nowS);
       if (found.pending.length > 0) {
-        return wait(env, waiting, nowS);
+        return wait(env, waiting, nowS, gathered);
       }
     }
     facts.maps = found.maps;

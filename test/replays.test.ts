@@ -1,7 +1,7 @@
 import { SELF, env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { saveAccount } from "../src/auth";
-import { bearer, scanOf } from "./helpers";
+import { bearer, lostRow, scanOf } from "./helpers";
 import { replayBytes, replayParts } from "./osr-builder";
 
 interface Sent {
@@ -9,12 +9,14 @@ interface Sent {
   headers: Record<string, string>;
 }
 
-async function submitted(osuId = 7): Promise<Sent> {
+async function submitted(osuId = 7, overrides: Record<string, unknown> = {}): Promise<Sent> {
+  await saveAccount(env.DB, { id: osuId, username: "Synthetic", previous_usernames: [] }, Math.floor(Date.now() / 1000));
+  await env.DB.prepare("UPDATE submission_clock SET last_at = last_at - 7200 WHERE osu_id = ?").bind(osuId).run();
   const headers = await bearer(osuId);
   const response = await SELF.fetch("https://api.test/api/v1/submissions", {
     method: "POST",
     headers,
-    body: JSON.stringify({ app: "0.7.27", formula: "2026.1026.0", scan: scanOf(osuId) }),
+    body: JSON.stringify({ app: "0.7.27", formula: "2026.1026.0", scan: scanOf(osuId, overrides) }),
   });
   const { id } = await response.json<{ id: string }>();
   return { id, headers };
@@ -131,7 +133,7 @@ describe("replays", () => {
 
   it("a file shared by two submissions stays until both are gone", async () => {
     const first = await submitted(7);
-    const second = await submitted(8);
+    const second = await submitted(7, { made_at: 1_790_000_100 });
     await publish(second);
     const { sha256 } = await (await put(first, 0, file)).json<{ sha256: string }>();
     expect((await put(second, 0, file)).status).toBe(200);
@@ -154,11 +156,36 @@ describe("replays", () => {
   });
 
   it("a submission's page shows which lost plays have a replay", async () => {
-    await saveAccount(env.DB, { id: 7, username: "Synthetic", previous_usernames: [] }, Math.floor(Date.now() / 1000));
     const sent = await submitted();
     await publish(sent);
     const { sha256 } = await (await put(sent, 0, file)).json<{ sha256: string }>();
     const page = await (await SELF.fetch(`https://api.test/api/submission/${sent.id}`)).json<{ lost_scores: { replay: string | null }[] }>();
     expect(page.lost_scores.map((row) => row.replay)).toEqual([sha256, null]);
+  });
+
+  it("a replay under the account's name or a previous one is stored", async () => {
+    const sent = await submitted();
+    await saveAccount(env.DB, { id: 7, username: "Renamed", previous_usernames: ["synthetic"] }, Math.floor(Date.now() / 1000));
+    expect((await put(sent, 0, file)).status).toBe(200);
+    expect((await put(sent, 0, replayBytes(replayParts({ player_name: "renamed" })))).status).toBe(200);
+  });
+
+  it("a replay under another name is refused", async () => {
+    const sent = await submitted();
+    for (const player_name of ["Someone Else", ""]) {
+      const response = await put(sent, 0, replayBytes(replayParts({ player_name })));
+      expect(response.status, player_name).toBe(400);
+      expect(await response.json()).toEqual({ error: "replay_player" });
+    }
+    expect(await storedFiles()).toEqual([]);
+  });
+
+  it("one file is not attached to two plays of a submission", async () => {
+    const sent = await submitted(7, { lost: [lostRow(1), lostRow(1)] });
+    expect((await put(sent, 0, file)).status).toBe(200);
+    const twice = await put(sent, 1, file);
+    expect(twice.status).toBe(409);
+    expect(await twice.json()).toEqual({ error: "replay_used" });
+    expect((await put(sent, 0, file)).status).toBe(200);
   });
 });

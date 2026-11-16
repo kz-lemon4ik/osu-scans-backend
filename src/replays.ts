@@ -64,6 +64,16 @@ function samePlay(file: ReplayFile, row: Record<string, unknown>): boolean {
   );
 }
 
+async function namesOf(db: D1Database, osuId: number): Promise<string[]> {
+  const account = await db.prepare("SELECT username, previous_names FROM accounts WHERE osu_id = ?").bind(osuId).first<{ username: string; previous_names: string }>();
+  if (!account) {
+    return [];
+  }
+  const previous: unknown = JSON.parse(account.previous_names);
+  const names = [account.username, ...(Array.isArray(previous) ? previous : [])];
+  return names.filter((name): name is string => typeof name === "string").map((name) => name.toLowerCase());
+}
+
 export async function forgetUnused(env: Env, files: string[]): Promise<void> {
   for (const sha256 of new Set(files)) {
     const gone = await env.DB.prepare(
@@ -108,7 +118,13 @@ export async function attach(request: Request, env: Env, nowS: number, id: strin
   if (!samePlay(file, claimed)) {
     return Response.json({ error: "replay_mismatch" }, { status: 400 });
   }
+  if (!(await namesOf(env.DB, osuId)).includes(file.player_name.toLowerCase())) {
+    return Response.json({ error: "replay_player" }, { status: 400 });
+  }
   const sha256 = await sha256Hex(bytes);
+  if (await env.DB.prepare("SELECT 1 FROM submission_replays WHERE submission_id = ? AND sha256 = ? AND row != ?").bind(id, sha256, row).first()) {
+    return Response.json({ error: "replay_used" }, { status: 409 });
+  }
   const owned = await env.DB.prepare(
     "SELECT COALESCE(SUM(size), 0) AS used, COALESCE(MAX(sha256 = ?), 0) AS held FROM replays WHERE sha256 IN (SELECT r.sha256 FROM submission_replays r JOIN submissions s ON s.id = r.submission_id WHERE s.osu_id = ?)",
   )

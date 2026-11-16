@@ -1,6 +1,7 @@
 import { SELF, env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { budgetOf, costOf, usageOf, warn } from "../src/budget";
+import { saveAccount } from "../src/auth";
 import type { Env } from "../src/env";
 import { bearer, scanOf } from "./helpers";
 import { replayBytes, replayParts } from "./osr-builder";
@@ -14,12 +15,14 @@ const nowS = () => Math.floor(Date.now() / 1000);
 const month = () => new Date().toISOString().slice(0, 7);
 const file = replayBytes(replayParts());
 
-async function submitted(osuId = 7): Promise<Sent> {
+async function submitted(osuId = 7, made_at = 1_790_000_000): Promise<Sent> {
+  await saveAccount(env.DB, { id: osuId, username: "Synthetic", previous_usernames: [] }, nowS());
+  await env.DB.prepare("UPDATE submission_clock SET last_at = last_at - 7200 WHERE osu_id = ?").bind(osuId).run();
   const headers = await bearer(osuId);
   const response = await SELF.fetch("https://api.test/api/v1/submissions", {
     method: "POST",
     headers,
-    body: JSON.stringify({ app: "0.7.27", formula: "2026.1026.0", scan: scanOf(osuId) }),
+    body: JSON.stringify({ app: "0.7.27", formula: "2026.1026.0", scan: scanOf(osuId, { made_at }) }),
   });
   return { id: (await response.json<{ id: string }>()).id, headers };
 }
@@ -76,9 +79,9 @@ describe("the replay budget", () => {
   });
 
   it("a file already stored is still linked at the budget", async () => {
-    expect((await put(await submitted(8), file)).status).toBe(200);
-    await puts(2_200_000);
     expect((await put(await submitted(7), file)).status).toBe(200);
+    await puts(2_200_000);
+    expect((await put(await submitted(7, 1_790_000_100), file)).status).toBe(200);
   });
 
   it("puts of scans and replays are counted for the month", async () => {

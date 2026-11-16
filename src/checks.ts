@@ -2,9 +2,12 @@ import type { Env } from "./env";
 import { type Gathered, type MapFacts, type Read, factsOf, fieldsOf, gatherBest, gatherScores, mapFacts, parsed, playerOf } from "./facts";
 import { LANE, gateOf } from "./gate";
 import { lookUp } from "./maps";
+import { notify } from "./notify";
 import { loadScan } from "./scans";
 
 const MAX_ATTEMPTS = 5;
+const STALLED_S = 6 * 3600;
+const UNREADABLE = "osu! gave answers the check could not read";
 const MAX_SCORES = 20;
 const CHECKS_PER_TICK = 3;
 const MAP_BATCH = 50;
@@ -130,13 +133,13 @@ async function settle(env: Env, id: string, answer: Verdict, nowS: number): Prom
   await env.DB.batch(statements);
 }
 
-async function failed(env: Env, waiting: Waiting, nowS: number): Promise<void> {
+async function failed(env: Env, waiting: Waiting, nowS: number, reason = "the checker did not answer"): Promise<void> {
   const attempts = waiting.attempts + 1;
   if (attempts < MAX_ATTEMPTS) {
     await env.DB.prepare("UPDATE checks SET attempts = ?, queued_at = ? WHERE submission_id = ?").bind(attempts, nowS, waiting.submission_id).run();
     return;
   }
-  const note: Note = { code: "checker_failed", beatmap_id: null, flag: true, detail: `the checker did not answer after ${MAX_ATTEMPTS} attempts` };
+  const note: Note = { code: "checker_failed", beatmap_id: null, flag: true, detail: `${reason} after ${MAX_ATTEMPTS} attempts` };
   await env.DB.prepare("UPDATE checks SET attempts = ?, verdict = 'failed', notes = ?, checked_at = ? WHERE submission_id = ?")
     .bind(attempts, JSON.stringify([note]), nowS, waiting.submission_id)
     .run();
@@ -159,6 +162,17 @@ async function finish(env: Env, waiting: Waiting, answer: Verdict, nowS: number)
     await failed(env, waiting, nowS);
     return false;
   }
+}
+
+export async function reportStalled(env: Env, nowS: number): Promise<void> {
+  const row = await env.DB.prepare(
+    "SELECT COUNT(*) AS waiting, MIN(s.published_at) AS oldest FROM checks c JOIN submissions s ON s.id = c.submission_id WHERE c.verdict IS NULL AND s.visibility = 'public' AND s.status = 'unverified'",
+  ).first<{ waiting: number; oldest: number | null }>();
+  if (row?.oldest == null || nowS - row.oldest < STALLED_S) {
+    return;
+  }
+  const hours = Math.floor((nowS - row.oldest) / 3600);
+  await notify(env, `Lost Scores: проверки отправок застряли: ждут ${row.waiting}, самая старая опубликована ${hours} ч назад.`);
 }
 
 export async function runChecks(env: Env, nowS: number): Promise<void> {
@@ -203,14 +217,15 @@ async function runOne(env: Env, nowS: number): Promise<boolean> {
   }
   if (first.need.user) {
     const user = await playerOf(read, waiting.osu_id);
-    if (user === undefined) {
-      await wait(env, waiting, nowS, gathered);
+    if (user === undefined || user === false) {
+      await (user === false ? failed(env, waiting, nowS, UNREADABLE) : wait(env, waiting, nowS, gathered));
       return false;
     }
     gathered.user = user;
   }
-  if (first.need.best && !(await gatherBest(read, waiting.osu_id, gathered))) {
-    await wait(env, waiting, nowS, gathered);
+  const best = first.need.best ? await gatherBest(read, waiting.osu_id, gathered) : "done";
+  if (best !== "done") {
+    await (best === "unreadable" ? failed(env, waiting, nowS, UNREADABLE) : wait(env, waiting, nowS, gathered));
     return false;
   }
   if (first.need.scores.length > 0 && !(await gatherScores(read, waiting.osu_id, first.need.scores, gathered))) {

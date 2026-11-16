@@ -1,4 +1,5 @@
 import type { Env } from "./env";
+import { notify } from "./notify";
 
 const FREE_BYTES = 10e9;
 const GB = 1e9;
@@ -61,11 +62,29 @@ export async function pausedFor(env: Env, nowS: number, bytes: number): Promise<
   return costOf(usage.bytes + bytes, usage.classA + 1) >= budgetOf(env) ? PAUSE_RETRY_S : 0;
 }
 
-export function warn(env: Env, nowS: number, paused = false): Promise<void> {
-  return alert(env, nowS, paused).catch(() => undefined);
+interface Claim {
+  keys: string[];
+  text: string;
 }
 
-async function alert(env: Env, nowS: number, paused: boolean): Promise<void> {
+export async function warn(env: Env, nowS: number, ctx: ExecutionContext, paused = false): Promise<void> {
+  const claim = await claimAlerts(env, nowS, paused).catch(() => null);
+  if (claim) {
+    ctx.waitUntil(deliver(env, nowS, claim).catch(() => undefined));
+  }
+}
+
+async function deliver(env: Env, nowS: number, claim: Claim): Promise<void> {
+  if (await notify(env, claim.text)) {
+    return;
+  }
+  const { alerted } = await usageOf(env, nowS);
+  await env.DB.prepare("UPDATE storage_usage SET alerted = ? WHERE month = ?")
+    .bind(JSON.stringify(alerted.filter((key) => !claim.keys.includes(key))), monthOf(nowS))
+    .run();
+}
+
+async function claimAlerts(env: Env, nowS: number, paused: boolean): Promise<Claim | null> {
   const usage = await usageOf(env, nowS);
   const budget = budgetOf(env);
   const cost = costOf(usage.bytes, usage.classA);
@@ -87,22 +106,13 @@ async function alert(env: Env, nowS: number, paused: boolean): Promise<void> {
   }
   const fresh = due.filter(([key]) => !usage.alerted.includes(key));
   if (fresh.length === 0) {
-    return;
+    return null;
   }
-  const text = [...new Set(fresh.map(([, line]) => line))].join("\n");
-  try {
-    const response = await env.TGBOT.fetch("https://telegram-bot/notify", {
-      method: "POST",
-      headers: { "content-type": "application/json", "X-Notify-Secret": env.NOTIFY_SECRET },
-      body: JSON.stringify({ text }),
-    });
-    if (!response.ok) {
-      return;
-    }
-  } catch {
-    return;
-  }
-  await env.DB.prepare("INSERT INTO storage_usage (month, alerted) VALUES (?, ?) ON CONFLICT(month) DO UPDATE SET alerted = excluded.alerted")
-    .bind(monthOf(nowS), JSON.stringify([...usage.alerted, ...fresh.map(([key]) => key)]))
+  const keys = fresh.map(([key]) => key);
+  const { meta } = await env.DB.prepare(
+    "INSERT INTO storage_usage (month, alerted) VALUES (?, ?) ON CONFLICT(month) DO UPDATE SET alerted = excluded.alerted WHERE storage_usage.alerted = ?",
+  )
+    .bind(monthOf(nowS), JSON.stringify([...usage.alerted, ...keys]), JSON.stringify(usage.alerted))
     .run();
+  return meta.changes > 0 ? { keys, text: [...new Set(fresh.map(([, line]) => line))].join("\n") } : null;
 }

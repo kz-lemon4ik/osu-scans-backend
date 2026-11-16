@@ -18,7 +18,9 @@ const MAX_PP = 1_000_000;
 const MAX_TEXT = 512;
 const PP_SLACK = 0.001;
 const ROW_TEXTS = ["mods", "grade", "status", "artist", "title", "version", "creator"];
-const HIT_COUNTS = ["n100", "n50", "misses"];
+const HIT_COUNTS = ["n300", "n100", "n50", "misses"];
+const ROW_WHOLES = ["score", "kept_score", "max_combo"];
+const MD5 = /^[0-9a-f]{32}$/;
 
 export interface Potential {
   current_pp: number;
@@ -89,6 +91,9 @@ function rowOk(value: unknown, nowS: number): boolean {
     optionalId(row.beatmap_id) &&
     optionalId(row.beatmapset_id) &&
     ROW_TEXTS.every((key) => typeof row[key] === "string" && (row[key] as string).length <= MAX_TEXT) &&
+    ROW_WHOLES.every((key) => whole(row[key], MAX_ID)) &&
+    typeof row.beatmap_md5 === "string" &&
+    MD5.test(row.beatmap_md5) &&
     HIT_COUNTS.every((key) => whole(hits[key], MAX_ID))
   );
 }
@@ -226,7 +231,7 @@ export async function submit(request: Request, env: Env, nowS: number, ctx: Exec
     const raced = await sameScan(env.DB, osuId, hash);
     return raced ? json(raced) : tooSoon(await waitOf(env.DB, osuId, nowS));
   }
-  ctx.waitUntil(warn(env, nowS));
+  await warn(env, nowS, ctx);
   return json({ id, visibility: "private", status: "unverified" }, 201);
 }
 
@@ -278,7 +283,7 @@ export async function setVisibility(
   const [published] = await env.DB.batch<Answer>([
     env.DB.prepare("UPDATE submissions SET visibility = 'public', published_at = ? WHERE id = ? RETURNING id, visibility, status").bind(nowS, id),
     env.DB.prepare(
-      "INSERT INTO checks (submission_id, queued_at, facts) SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM submissions WHERE id = ? AND visibility = 'public') ON CONFLICT(submission_id) DO NOTHING",
+      "INSERT INTO checks (submission_id, queued_at, facts) SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM submissions WHERE id = ? AND visibility = 'public') ON CONFLICT(submission_id) DO UPDATE SET queued_at = excluded.queued_at, facts = excluded.facts, attempts = 0 WHERE checks.verdict IS NULL",
     ).bind(id, nowS, facts, id),
   ]);
   return json(published.results[0] ?? null);

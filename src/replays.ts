@@ -187,7 +187,7 @@ async function store(
   }
   const wait = await pausedFor(env, nowS, bytes.length);
   if (wait > 0) {
-    ctx.waitUntil(warn(env, nowS, true));
+    await warn(env, nowS, ctx, true);
     return Response.json({ error: "replays_paused", retry_after: wait }, { status: 503 });
   }
   if (!(await takeWrite(env, osuId, nowS))) {
@@ -215,7 +215,7 @@ async function store(
       : Response.json({ error: "not_found" }, { status: 404 });
   }
   if (kept.meta.changes > 0) {
-    ctx.waitUntil(warn(env, nowS));
+    await warn(env, nowS, ctx);
   }
   return null;
 }

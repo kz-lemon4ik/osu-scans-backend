@@ -1,6 +1,7 @@
 import { env } from "cloudflare:test";
-import { vi } from "vitest";
+import { expect, vi } from "vitest";
 import { createSession } from "../src/auth";
+import type { Env } from "../src/env";
 
 export interface OsuCall {
   url: URL;
@@ -103,4 +104,17 @@ export function scanOf(osuId: number, overrides: Record<string, unknown> = {}) {
     },
     ...overrides,
   };
+}
+
+export function relay(ok = true) {
+  const texts: string[] = [];
+  const fetcher = {
+    fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      expect(request.headers.get("x-notify-secret")).toBe(env.NOTIFY_SECRET);
+      texts.push((await request.json<{ text: string }>()).text);
+      return ok ? Response.json({ ok: true }) : Response.json({ ok: false }, { status: 502 });
+    },
+  } as unknown as Fetcher;
+  return { texts, env: { ...env, TGBOT: fetcher } as Env };
 }

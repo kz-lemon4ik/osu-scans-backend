@@ -182,7 +182,16 @@ export class OsuGate extends DurableObject<Env> {
   }
 
   private alone(source: string): boolean {
-    return this.bySource.size === 1 && this.bySource.has(source);
+    return this.bySource.has(source) && [...this.bySource.keys()].every((key) => key === source || key === LANE);
+  }
+
+  private playersDue(now: number): boolean {
+    for (const [source, keys] of this.bySource) {
+      if (source !== LANE && [...keys].some((key) => (this.items.get(key)?.nextAt ?? Number.POSITIVE_INFINITY) <= now)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private callsFor(source: string, now: number): number {
@@ -304,25 +313,28 @@ export class OsuGate extends DurableObject<Env> {
 
   async lane(path: string, version?: string): Promise<GateAnswer> {
     const { rate, ceiling } = limits(this.env);
-    const admitted = this.admit(LANE, ceiling, Number.POSITIVE_INFINITY);
-    await this.saveDay();
-    if (!admitted) {
-      return { kind: "busy_today" };
-    }
     const now = Date.now();
     this.purgeCache(now);
     const cached = this.cached(path);
     if (cached) {
       return cached;
     }
-    if ([...this.bySource.keys()].some((source) => source !== LANE)) {
+    if (this.pausedUntil > now) {
+      return { kind: "busy", retryAfter: Math.ceil((this.pausedUntil - now) / 1000) };
+    }
+    if (this.playersDue(now)) {
       return { kind: "busy", retryAfter: 1 };
+    }
+    if (!this.admit(LANE, ceiling, Number.POSITIVE_INFINITY, false)) {
+      return { kind: "busy_today" };
     }
     const token = await this.freshToken(now);
     const wait = await this.takeSlots(token ? 1 : 2, now, rate - LANE_FREE_SLOTS, rate);
     if (wait > 0) {
       return { kind: "busy", retryAfter: Math.max(1, Math.ceil(wait / 1000)) };
     }
+    this.admit(LANE, ceiling, Number.POSITIVE_INFINITY);
+    await this.saveDay();
     return this.fetchCached(path, version, token, now);
   }
 
@@ -356,7 +368,9 @@ export class OsuGate extends DurableObject<Env> {
     }
     if (response.status === 429) {
       const after = Number(response.headers.get("retry-after"));
-      return { kind: "busy", retryAfter: Number.isFinite(after) && after > 0 ? after : 60 };
+      const seconds = Number.isFinite(after) && after > 0 ? after : 60;
+      this.pausedUntil = now + seconds * 1000;
+      return { kind: "busy", retryAfter: seconds };
     }
     const body = await response.text();
     if (response.status === 200 || response.status === 404) {
@@ -408,8 +422,9 @@ export class OsuGate extends DurableObject<Env> {
   private nextBatch(now: number): Batch | { readyAt: number } {
     let best: string | null = null;
     let readyAt = Infinity;
+    const yieldLane = this.playersDue(now);
     for (const [source, keys] of this.bySource) {
-      if (source === LANE && this.bySource.size > 1) {
+      if (source === LANE && yieldLane) {
         continue;
       }
       let ready = false;
@@ -589,7 +604,7 @@ export class OsuGate extends DurableObject<Env> {
     return 0;
   }
 
-  private admit(source: string, ceiling: number, accountCeiling: number): boolean {
+  private admit(source: string, ceiling: number, accountCeiling: number, spend = true): boolean {
     const date = new Date().toISOString().slice(0, 10);
     if (this.day.date !== date) {
       this.day = { date, count: 0 };
@@ -600,6 +615,9 @@ export class OsuGate extends DurableObject<Env> {
       this.ctx.storage.sql.exec<{ count: number }>("SELECT count FROM usage WHERE source = ?", source).toArray()[0]?.count ?? 0;
     if (this.day.count >= ceiling || used >= accountCeiling) {
       return false;
+    }
+    if (!spend) {
+      return true;
     }
     this.ctx.storage.sql.exec(
       "INSERT INTO usage (source, count) VALUES (?, 1) ON CONFLICT(source) DO UPDATE SET count = count + 1",

@@ -29,6 +29,17 @@ function maps(url: URL): Response | undefined {
     : players(url);
 }
 
+async function laneSpent(): Promise<number> {
+  return runInDurableObject(gate(), async (_: OsuGate, state) => {
+    return state.storage.sql.exec<{ count: number }>("SELECT count FROM usage WHERE source = ?", LANE).toArray()[0]?.count ?? 0;
+  });
+}
+
+function failing(id: number) {
+  return (url: URL): Response | undefined =>
+    url.pathname === "/api/v2/beatmaps" && url.searchParams.getAll("ids[]").includes(String(id)) ? new Response("down", { status: 500 }) : maps(url);
+}
+
 function askedMaps(): number[] {
   return osu
     .apiCalls()
@@ -89,5 +100,43 @@ describe("the slow lane", () => {
       ["/api/v2/users/7/osu", null],
       ["/api/v2/users/8/osu", null],
     ]);
+  });
+
+  it("a player's maps are answered at once while only the checker's maps wait", async () => {
+    osu = fakeOsu(maps);
+    await used(45);
+    await gate().enqueue(LANE, [5000], []);
+    await gate().enqueue("player:1", [7000], []);
+    expect(askedMaps()).toEqual([7000]);
+  });
+
+  it("the lane goes on while the players' maps wait for their retry", async () => {
+    osu = fakeOsu(failing(7000));
+    await gate().enqueue("player:1", [7000], []);
+    expect(askedMaps()).toEqual([7000]);
+    expect((await gate().lane("/users/1/osu?key=id")).kind).toBe("ok");
+    await gate().enqueue(LANE, [5000], []);
+    await runDurableObjectAlarm(gate());
+    expect(askedMaps()).toEqual([7000, 5000]);
+  });
+
+  it("the lane spends the day's ceiling only on requests that go to osu!", async () => {
+    osu = fakeOsu(players);
+    for (let i = 0; i < 6; i++) {
+      expect((await gate().lane("/users/1/osu?key=id")).kind).toBe("ok");
+    }
+    await used(45);
+    expect(await gate().lane("/users/2/osu?key=id")).toMatchObject({ kind: "busy" });
+    expect(await laneSpent()).toBe(1);
+  });
+
+  it("a 429 on the lane pauses the lane and the queue", async () => {
+    osu = fakeOsu((url) =>
+      url.pathname === "/api/v2/users/1/osu" ? new Response("slow", { status: 429, headers: { "retry-after": "30" } }) : maps(url),
+    );
+    expect(await gate().lane("/users/1/osu?key=id")).toMatchObject({ kind: "busy", retryAfter: 30 });
+    expect(await gate().lane("/users/2/osu?key=id")).toMatchObject({ kind: "busy" });
+    await gate().enqueue("player:1", [7000], []);
+    expect(osu.apiCalls().map((call) => call.url.pathname)).toEqual(["/api/v2/users/1/osu"]);
   });
 });

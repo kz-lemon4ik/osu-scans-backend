@@ -272,6 +272,25 @@ describe("submission safety", () => {
     expect(await stored()).toBe(0);
   });
 
+  it("rejects plays without whole scores, combo and hits or with a malformed map hash", async () => {
+    const headers = await bearer(7);
+    const row = lostRow(1);
+    const broken: Record<string, unknown>[] = [
+      { ...row, score: "900000" },
+      { ...row, score: 1.5 },
+      { ...row, kept_score: null },
+      { ...row, max_combo: -1 },
+      { ...row, hits: { n100: 10, n50: 1, misses: 2 } },
+      { ...row, beatmap_md5: "XYZ" },
+      { ...row, beatmap_md5: "0".repeat(31) },
+    ];
+    for (const bad of broken) {
+      const response = await submit(headers, sent(scanOf(7, { lost: [bad] })));
+      expect(response.status, JSON.stringify(bad)).toBe(400);
+    }
+    expect(await rows()).toBe(0);
+  });
+
   it("keeps no row for a scan that is not stored yet", async () => {
     let release = () => {};
     const released = new Promise<void>((resolve) => {

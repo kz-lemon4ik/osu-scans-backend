@@ -8,12 +8,13 @@ import {
   waitOnExecutionContext,
 } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import { runChecks } from "../src/checks";
+import { reportStalled, runChecks } from "../src/checks";
 import type { Env } from "../src/env";
 import { mapFacts, scoresOf, userFacts } from "../src/facts";
 import { type OsuGate, gateOf } from "../src/gate";
 import worker from "../src/index";
-import { bearer, fakeOsu, scanOf } from "./helpers";
+import { DAILY } from "../src/sweep";
+import { bearer, fakeOsu, relay, scanOf } from "./helpers";
 
 const nowS = () => Math.floor(Date.now() / 1000);
 const passed = { verdict: "passed", notes: [] };
@@ -599,5 +600,87 @@ describe("checks", () => {
     }
     expect(await checkOf(other.id)).toMatchObject({ verdict: "failed" });
     expect(await env.DB.prepare("SELECT flagged FROM account_flags WHERE osu_id = 8").first()).toBeNull();
+  });
+
+  it("a profile or best page osu! answers in a form nobody can read counts as a failed attempt", async () => {
+    const osu = fakeOsu((url) => (/^\/api\/v2\/users\/\d+\//.test(url.pathname) ? new Response("<html>", { status: 200 }) : undefined));
+    try {
+      for (const [osuId, need] of [
+        [7, { user: true, best: false }],
+        [8, { user: false, best: true }],
+      ] as const) {
+        const { id } = await published(osuId);
+        const run = checker((body) => (body.facts ? passed : { need: { ...need, beatmap_ids: [] } }));
+        for (let attempt = 1; attempt <= 5; attempt += 1) {
+          await runChecks(run.env, nowS());
+        }
+        const row = await checkOf(id);
+        expect(row, String(osuId)).toMatchObject({ attempts: 5, verdict: "failed" });
+        expect(JSON.parse(row?.notes ?? "[]")[0].detail).toContain("osu!");
+      }
+    } finally {
+      osu.restore();
+    }
+  });
+
+  it("an /all answer of 500 waits without spending an attempt and the check goes on when osu! answers", async () => {
+    const { id } = await published();
+    let down = true;
+    const osu = fakeOsu((url) =>
+      /\/scores\/users\/7\/all$/.test(url.pathname) ? (down ? new Response("down", { status: 500 }) : Response.json({ scores: [] })) : undefined,
+    );
+    try {
+      const run = checker(scoresWanted([1]));
+      await runChecks(run.env, nowS());
+      expect(await checkOf(id)).toMatchObject({ attempts: 0, verdict: null });
+      down = false;
+      await runChecks(run.env, nowS());
+      expect(await checkOf(id)).toMatchObject({ verdict: "passed" });
+    } finally {
+      osu.restore();
+    }
+  });
+
+  it("publishing again after an unpublish starts an unfinished check afresh", async () => {
+    const { id, headers } = await published();
+    await env.DB.prepare("UPDATE checks SET facts = ?, queued_at = 1, attempts = 3 WHERE submission_id = ?").bind(JSON.stringify({ best: [] }), id).run();
+    for (const action of ["unpublish", "publish"]) {
+      expect((await SELF.fetch(`https://api.test/api/v1/submissions/${id}/${action}`, { method: "POST", headers })).status).toBe(200);
+    }
+    const row = await env.DB.prepare("SELECT facts, queued_at, attempts FROM checks WHERE submission_id = ?")
+      .bind(id)
+      .first<{ facts: string | null; queued_at: number; attempts: number }>();
+    expect(row).toMatchObject({ facts: null, attempts: 0 });
+    expect(row?.queued_at).toBeGreaterThan(1);
+  });
+
+  it("a finished check is not run again when the scan is published again", async () => {
+    const { id, headers } = await published();
+    await runChecks(checker(() => passed).env, nowS());
+    for (const action of ["unpublish", "publish"]) {
+      await SELF.fetch(`https://api.test/api/v1/submissions/${id}/${action}`, { method: "POST", headers });
+    }
+    expect(await checkOf(id)).toMatchObject({ verdict: "passed" });
+  });
+
+  it("the author hears when a published scan has waited six hours for its check", async () => {
+    const { id } = await published();
+    const run = relay();
+    await reportStalled(run.env, nowS());
+    expect(run.texts).toEqual([]);
+    await env.DB.prepare("UPDATE submissions SET published_at = ? WHERE id = ?").bind(nowS() - 7 * 3600, id).run();
+    await reportStalled(run.env, nowS());
+    expect(run.texts).toHaveLength(1);
+    expect(run.texts[0]).toContain("7 ч");
+  });
+
+  it("the daily cron reports stalled checks", async () => {
+    const { id } = await published();
+    await env.DB.prepare("UPDATE submissions SET published_at = ? WHERE id = ?").bind(nowS() - 7 * 3600, id).run();
+    const run = relay();
+    const ctx = createExecutionContext();
+    await worker.scheduled(createScheduledController({ cron: DAILY }), run.env, ctx);
+    await waitOnExecutionContext(ctx);
+    expect(run.texts).toHaveLength(1);
   });
 });

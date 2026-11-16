@@ -108,7 +108,9 @@ export function scoresOf(body: string): OnlineScore[] | null {
   });
 }
 
-export async function playerOf(read: Read, osuId: number): Promise<OsuUser | null | undefined> {
+export type Progress = "done" | "waiting" | "unreadable";
+
+export async function playerOf(read: Read, osuId: number): Promise<OsuUser | null | undefined | false> {
   const answer = await read(`/users/${osuId}/osu?key=id`);
   if (answer.kind !== "ok") {
     return undefined;
@@ -116,7 +118,7 @@ export async function playerOf(read: Read, osuId: number): Promise<OsuUser | nul
   if (answer.status === 404) {
     return null;
   }
-  return answer.status === 200 ? (userFacts(answer.body) ?? undefined) : undefined;
+  return answer.status === 200 ? (userFacts(answer.body) ?? false) : undefined;
 }
 
 function pageOf(body: string): { plays: BestScore[]; size: number } | null {
@@ -137,33 +139,33 @@ function pageOf(body: string): { plays: BestScore[]; size: number } | null {
   return { plays, size: scores.length };
 }
 
-async function pageAt(read: Read, osuId: number, offset: number): Promise<{ plays: BestScore[]; size: number } | null | undefined> {
+async function pageAt(read: Read, osuId: number, offset: number): Promise<{ plays: BestScore[]; size: number } | null | undefined | false> {
   const answer = await read(`/users/${osuId}/scores/best?mode=osu&limit=${BEST_PAGE}&offset=${offset}`);
   if (answer.kind !== "ok" || (answer.status !== 200 && answer.status !== 404)) {
     return undefined;
   }
-  return answer.status === 404 ? null : (pageOf(answer.body) ?? undefined);
+  return answer.status === 404 ? null : (pageOf(answer.body) ?? false);
 }
 
-export async function gatherBest(read: Read, osuId: number, gathered: Gathered): Promise<boolean> {
+export async function gatherBest(read: Read, osuId: number, gathered: Gathered): Promise<Progress> {
   if (gathered.firstPage === undefined) {
     const first = await pageAt(read, osuId, 0);
-    if (first === undefined) {
-      return false;
+    if (first === undefined || first === false) {
+      return first === false ? "unreadable" : "waiting";
     }
     if (first === null || first.size < BEST_PAGE) {
       gathered.best = first?.plays ?? null;
-      return true;
+      return "done";
     }
     gathered.firstPage = first.plays;
   }
   const second = await pageAt(read, osuId, BEST_PAGE);
-  if (second === undefined) {
-    return false;
+  if (second === undefined || second === false) {
+    return second === false ? "unreadable" : "waiting";
   }
   gathered.best = second === null ? null : [...gathered.firstPage, ...second.plays];
   delete gathered.firstPage;
-  return true;
+  return "done";
 }
 
 export async function gatherScores(read: Read, osuId: number, ids: number[], gathered: Gathered): Promise<boolean> {
@@ -185,7 +187,7 @@ export function factsOf({ firstPage, ...facts }: Gathered): Facts {
 export async function snapshot(read: Read, osuId: number): Promise<Gathered> {
   const gathered: Gathered = {};
   const user = await playerOf(read, osuId);
-  if (user !== undefined) {
+  if (user !== undefined && user !== false) {
     gathered.user = user;
   }
   await gatherBest(read, osuId, gathered);

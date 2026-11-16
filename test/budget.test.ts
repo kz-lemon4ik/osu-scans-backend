@@ -6,7 +6,7 @@ import { attach } from "../src/replays";
 import { keyOf } from "../src/scans";
 import { submit } from "../src/submissions";
 import type { Env } from "../src/env";
-import { bearer, scanOf } from "./helpers";
+import { bearer, relay, scanOf } from "./helpers";
 import { replayBytes, replayParts } from "./osr-builder";
 
 interface Sent {
@@ -46,6 +46,12 @@ async function stored(bytes: number): Promise<void> {
     .run();
 }
 
+async function warned(target: Env): Promise<void> {
+  const ctx = createExecutionContext();
+  await warn(target, nowS(), ctx);
+  await waitOnExecutionContext(ctx);
+}
+
 function putRequest({ id, headers }: Sent, body: Uint8Array): Request {
   return new Request(`https://api.test/api/v1/submissions/${id}/replays/0`, { method: "PUT", headers, body });
 }
@@ -54,18 +60,6 @@ function hanging(): Env {
   return { ...env, TGBOT: { fetch: () => new Promise<Response>(() => {}) } as unknown as Fetcher } as Env;
 }
 
-function relay(ok = true) {
-  const texts: string[] = [];
-  const fetcher = {
-    fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
-      const request = new Request(input, init);
-      expect(request.headers.get("x-notify-secret")).toBe(env.NOTIFY_SECRET);
-      texts.push((await request.json<{ text: string }>()).text);
-      return ok ? Response.json({ ok: true }) : Response.json({ ok: false }, { status: 502 });
-    },
-  } as unknown as Fetcher;
-  return { texts, env: { ...env, TGBOT: fetcher } as Env };
-}
 
 describe("the replay budget", () => {
   it("costs nothing within R2's free room and reads its budget", () => {
@@ -113,35 +107,35 @@ describe("the replay budget", () => {
 
   it("the author hears at 10 GB, at every new dollar and at 80% of the budget, once each", async () => {
     const run = relay();
-    await warn(run.env, nowS());
+    await warned(run.env);
     expect(run.texts).toEqual([]);
     await stored(10.5e9);
-    await warn(run.env, nowS());
-    await warn(run.env, nowS());
+    await warned(run.env);
+    await warned(run.env);
     expect(run.texts).toHaveLength(1);
     expect(run.texts[0]).toContain("10 ГБ");
     await stored(150e9);
-    await warn(run.env, nowS());
+    await warned(run.env);
     expect(run.texts).toHaveLength(2);
     expect(run.texts[1]).toContain("2 $");
     await stored(280e9);
-    await warn(run.env, nowS());
+    await warned(run.env);
     expect(run.texts).toHaveLength(3);
     expect(run.texts[2]).toContain("4 $");
     expect(run.texts[2]).toContain("80%");
-    await warn(run.env, nowS());
+    await warned(run.env);
     expect(run.texts).toHaveLength(3);
   });
 
   it("an alert the relay did not take is sent again later", async () => {
     await stored(10.5e9);
     const down = relay(false);
-    await warn(down.env, nowS());
+    await warned(down.env);
     expect(down.texts).toHaveLength(1);
     const up = relay();
-    await warn(up.env, nowS());
+    await warned(up.env);
     expect(up.texts).toHaveLength(1);
-    await warn(up.env, nowS());
+    await warned(up.env);
     expect(up.texts).toHaveLength(1);
   });
 

@@ -115,6 +115,14 @@ export default {
   async fetch(request, env, ctx): Promise<Response> {
     const url = new URL(request.url);
     const nowS = Math.floor(Date.now() / 1000);
+    const file = url.pathname.match(/^\/api\/v1\/replays\/([0-9a-f]{64})$/);
+    const replays = env.REPLAYS_ORIGIN ? new URL(env.REPLAYS_ORIGIN) : null;
+    if (replays && url.host === replays.host) {
+      return file && request.method === "GET" ? serve(env, file[1]) : json({ error: "not_found" }, 404);
+    }
+    if (replays && file) {
+      return Response.redirect(`${replays.origin}${url.pathname}`, 301);
+    }
     if (url.pathname === "/api/auth/web-login") {
       return request.method === "GET" ? startLogin(env, nowS) : json({ error: "method_not_allowed" }, 405, { allow: "GET" });
     }
@@ -160,7 +168,6 @@ export default {
     if (replay) {
       return request.method === "PUT" ? attach(request, env, nowS, replay[1], Number(replay[2]), ctx) : json({ error: "method_not_allowed" }, 405, { allow: "PUT" });
     }
-    const file = url.pathname.match(/^\/api\/v1\/replays\/([0-9a-f]{64})$/);
     if (file) {
       return request.method === "GET" ? serve(env, file[1]) : json({ error: "method_not_allowed" }, 405, { allow: "GET" });
     }

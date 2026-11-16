@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseReplay } from "../src/osr";
+import { BAD_NUMBER, BOMB, EMPTY, FRAMES, HTML, LAST_WITHOUT_COMMA } from "./lzma-fixtures";
 import { replayBytes, replayParts } from "./osr-builder";
 
 const TARGET_PRACTICE = 1 << 23;
@@ -64,5 +65,61 @@ describe("replay files", () => {
     expect(parseReplay(replayBytes(replayParts({ version: 20_110_101 })))).toMatchObject({ online_id: 0 });
     expect(parseReplay(replayBytes(replayParts({ mods: TARGET_PRACTICE, accuracy: 0.98 })))).toMatchObject({ mods: TARGET_PRACTICE });
     expect(parseReplay(replayBytes(replayParts({ mods: TARGET_PRACTICE })))).toBeNull();
+  });
+
+  it("the frames are a whole LZMA stream of cursor frames", () => {
+    const known = new Uint8Array(FRAMES);
+    new DataView(known.buffer).setUint32(5, 72, true);
+    new DataView(known.buffer).setUint32(9, 0, true);
+    for (const frames of [FRAMES, LAST_WITHOUT_COMMA, known]) {
+      expect(parseReplay(replayBytes(replayParts({ frames: [...frames] })))).not.toBeNull();
+    }
+  });
+
+  it("frames that are not LZMA, or LZMA of anything but cursor frames, are refused", () => {
+    const zip = [0x50, 0x4b, 0x03, 0x04, ...new Array(40).fill(0)];
+    for (const [name, frames] of [
+      ["zip", zip],
+      ["html", [...HTML]],
+      ["bad number", [...BAD_NUMBER]],
+      ["empty", [...EMPTY]],
+    ] as const) {
+      expect(parseReplay(replayBytes(replayParts({ frames: [...frames] }))), name).toBeNull();
+    }
+  });
+
+  it("a stream that would unpack past the limit is refused", () => {
+    const huge = new Uint8Array(FRAMES);
+    new DataView(huge.buffer).setUint32(5, 0, true);
+    new DataView(huge.buffer).setUint32(9, 1, true);
+    for (const frames of [BOMB, huge]) {
+      expect(parseReplay(replayBytes(replayParts({ frames: [...frames] })))).toBeNull();
+    }
+  });
+
+  it("anything after the stream, a cut stream or bad properties are refused", () => {
+    const badProperties = [...FRAMES];
+    badProperties[0] = 225;
+    for (const frames of [[...FRAMES, 0x50, 0x4b, 0x05, 0x06], [...FRAMES].slice(0, -3), badProperties]) {
+      expect(parseReplay(replayBytes(replayParts({ frames })))).toBeNull();
+    }
+  });
+
+  it("the life bar holds only time and life pairs", () => {
+    expect(parseReplay(replayBytes(replayParts({ life: "-120|1,0|0.98,4000|1E-05," })))).not.toBeNull();
+    expect(parseReplay(replayBytes(replayParts({ life: "" })))).not.toBeNull();
+    for (const life of ["%PDF-1.4 %\u00e2\u00e3 1 0 obj", "0|1,abc|0.5,", "0|1"]) {
+      expect(parseReplay(replayBytes(replayParts({ life }))), life).toBeNull();
+    }
+  });
+
+  it("both hashes are 32 lowercase hex digits", () => {
+    for (const parts of [
+      { replay_md5: "%PDF-1.4".padEnd(32, " ") },
+      { replay_md5: "F".repeat(32) },
+      { beatmap_md5: "0".repeat(31) },
+    ]) {
+      expect(parseReplay(replayBytes(replayParts(parts))), JSON.stringify(parts)).toBeNull();
+    }
   });
 });

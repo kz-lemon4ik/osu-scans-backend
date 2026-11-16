@@ -1,3 +1,5 @@
+import { lzmaAlone } from "./lzma";
+
 const TICKS_AT_EPOCH = 621_355_968_000_000_000n;
 const TICKS_PER_SECOND = 10_000_000n;
 const LONG_ID_VERSION = 20_140_721;
@@ -7,6 +9,18 @@ const OSU_MODE = 0;
 const PRESENT = 0x0b;
 const ABSENT = 0x00;
 const ULEB_BYTES = 5;
+const MAX_FRAMES_TEXT = 16 * 1024 * 1024;
+const HASH = /^[0-9a-f]{32}$/;
+const LIFE = /^(?:-?\d+\|-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?,)*$/;
+const DIGIT_0 = 0x30;
+const DIGIT_9 = 0x39;
+const MINUS = 0x2d;
+const PLUS = 0x2b;
+const DOT = 0x2e;
+const PIPE = 0x7c;
+const COMMA = 0x2c;
+const EXPONENT = 0x45;
+const SMALL_EXPONENT = 0x65;
 
 export interface ReplayFile {
   mode: number;
@@ -57,6 +71,7 @@ function readerOf(bytes: Uint8Array) {
     u32: () => view.getUint32(take(4), true),
     i64: () => view.getBigInt64(take(8), true),
     skip: (size: number) => void take(size),
+    bytes: (size: number) => bytes.subarray(take(size), pos),
     string: (): string => {
       const marker = view.getUint8(take(1));
       if (marker === ABSENT) {
@@ -72,6 +87,58 @@ function readerOf(bytes: Uint8Array) {
   };
 }
 
+function cursorFrames(text: Uint8Array): boolean {
+  let i = 0;
+  const digits = (): boolean => {
+    const start = i;
+    while (i < text.length && text[i] >= DIGIT_0 && text[i] <= DIGIT_9) {
+      i++;
+    }
+    return i > start;
+  };
+  const whole = (): boolean => {
+    if (text[i] === MINUS) {
+      i++;
+    }
+    return digits();
+  };
+  const number = (): boolean => {
+    if (!whole()) {
+      return false;
+    }
+    if (text[i] === DOT) {
+      i++;
+      if (!digits()) {
+        return false;
+      }
+    }
+    if (text[i] === EXPONENT || text[i] === SMALL_EXPONENT) {
+      i++;
+      if (text[i] === PLUS || text[i] === MINUS) {
+        i++;
+      }
+      return digits();
+    }
+    return true;
+  };
+  let frames = 0;
+  while (i < text.length) {
+    if (!(whole() && text[i++] === PIPE && number() && text[i++] === PIPE && number() && text[i++] === PIPE && whole())) {
+      return false;
+    }
+    frames++;
+    if (i < text.length && text[i++] !== COMMA) {
+      return false;
+    }
+  }
+  return frames > 0;
+}
+
+function framesOk(frames: Uint8Array): boolean {
+  const text = lzmaAlone(frames, MAX_FRAMES_TEXT);
+  return text !== null && cursorFrames(text);
+}
+
 export function parseReplay(bytes: Uint8Array): ReplayFile | null {
   try {
     const read = readerOf(bytes);
@@ -85,14 +152,21 @@ export function parseReplay(bytes: Uint8Array): ReplayFile | null {
     const max_combo = read.u16();
     const perfect = read.u8() === 1;
     const mods = read.u32();
-    read.string();
+    const life = read.string();
     const ticks = read.i64();
-    read.skip(read.i32());
+    const frames = read.bytes(read.i32());
     const online_id = version >= LONG_ID_VERSION ? Number(read.i64()) : version >= INT_ID_VERSION ? read.i32() : 0;
     if ((mods & TARGET_PRACTICE) !== 0) {
       read.skip(8);
     }
-    if (mode !== OSU_MODE || !read.done()) {
+    if (
+      mode !== OSU_MODE ||
+      !read.done() ||
+      !HASH.test(beatmap_md5) ||
+      !HASH.test(replay_md5) ||
+      !LIFE.test(life) ||
+      !framesOk(frames)
+    ) {
       return null;
     }
     const played_at_s = ticks > TICKS_AT_EPOCH ? Number((ticks - TICKS_AT_EPOCH) / TICKS_PER_SECOND) : 0;

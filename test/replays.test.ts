@@ -39,7 +39,7 @@ function remove({ id, headers }: Sent): Promise<Response> {
 }
 
 function served(sha256: string): Promise<Response> {
-  return SELF.fetch(`https://api.test/api/v1/replays/${sha256}`);
+  return SELF.fetch(`https://replays.test/api/v1/replays/${sha256}`);
 }
 
 async function hashOf(bytes: Uint8Array): Promise<string> {
@@ -389,5 +389,21 @@ describe("replays", () => {
     expect((await remove(sent)).status).toBe(204);
     expect(await storedFiles()).toEqual([]);
     expect(await leftovers()).toEqual({ n: 0 });
+  });
+  it("replays are downloaded only from their own address", async () => {
+    const sent = await submitted(7);
+    await publish(sent);
+    const { sha256 } = await (await put(sent, 0, file)).json<{ sha256: string }>();
+    const fromSite = await SELF.fetch(`https://api.test/api/v1/replays/${sha256}`, { redirect: "manual" });
+    expect(fromSite.status).toBe(301);
+    expect(fromSite.headers.get("location")).toBe(`https://replays.test/api/v1/replays/${sha256}`);
+    expect((await served(sha256)).status).toBe(200);
+  });
+
+  it("the replays address answers nothing but replays", async () => {
+    const sent = await submitted(7);
+    for (const path of ["/api/v1/submissions", "/api/auth/web-login", "/api/v1/maps"]) {
+      expect((await SELF.fetch(`https://replays.test${path}`, { headers: sent.headers })).status, path).toBe(404);
+    }
   });
 });

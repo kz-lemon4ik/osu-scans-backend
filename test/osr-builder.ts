@@ -1,3 +1,5 @@
+import { FRAMES } from "./lzma-fixtures";
+
 export interface ReplayParts {
   mode: number;
   version: number;
@@ -46,7 +48,7 @@ export function replayParts(overrides: Partial<ReplayParts> = {}): ReplayParts {
     mods: 72,
     life: "0|1,1000|0.9,",
     played_at_s: 1_700_000_001,
-    frames: [93, 0, 0, 1, 0, 2, 0, 3],
+    frames: [...FRAMES],
     online_id: 3_456_789_012,
     ...overrides,
   };

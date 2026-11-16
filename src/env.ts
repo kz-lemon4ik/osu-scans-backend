@@ -16,4 +16,5 @@ export interface Env {
   OSU_CLIENT_SECRET: string;
   SITE_URL: string;
   OSU_REDIRECT_URI: string;
+  REPLAYS_ORIGIN?: string;
 }

@@ -109,6 +109,7 @@ describe("hall of fame", () => {
       },
       lost_scores: [
         {
+          replay: null,
           pp: 202,
           beatmap_id: 2,
           beatmapset_id: 20,

@@ -1,0 +1,155 @@
+import { accountOf, bearerOf, sha256Hex } from "./auth";
+import type { Env } from "./env";
+import { readBytes } from "./maps";
+import { type ReplayFile, parseReplay } from "./osr";
+import { loadScan } from "./scans";
+
+const MAX_REPLAY = 4 * 1024 * 1024;
+const QUOTA = 100 * 1024 * 1024;
+const NIGHTCORE = 512;
+const DOUBLE_TIME = 64;
+const PERFECT = 16384;
+const SUDDEN_DEATH = 32;
+const ACRONYMS: [number, string][] = [
+  [1, "NF"],
+  [2, "EZ"],
+  [4, "TD"],
+  [8, "HD"],
+  [16, "HR"],
+  [32, "SD"],
+  [64, "DT"],
+  [256, "HT"],
+  [512, "NC"],
+  [1024, "FL"],
+  [4096, "SO"],
+  [16384, "PF"],
+];
+const RANKED = ACRONYMS.reduce((bits, [bit]) => bits | bit, 0);
+
+function replayKey(sha256: string): string {
+  return `replays/${sha256}.osr`;
+}
+
+function acronymsOf(bits: number): string {
+  let shown = bits;
+  if (shown & NIGHTCORE) {
+    shown &= ~DOUBLE_TIME;
+  }
+  if (shown & PERFECT) {
+    shown &= ~SUDDEN_DEATH;
+  }
+  return ACRONYMS.filter(([bit]) => shown & bit)
+    .map(([, name]) => name)
+    .join("");
+}
+
+function fieldsOf(value: unknown): Record<string, unknown> | null {
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+}
+
+function samePlay(file: ReplayFile, row: Record<string, unknown>): boolean {
+  const hits = fieldsOf(row.hits);
+  return (
+    (file.mods & ~RANKED) === 0 &&
+    acronymsOf(file.mods) === row.mods &&
+    file.beatmap_md5 === row.beatmap_md5 &&
+    file.score === row.score &&
+    file.n300 === hits?.n300 &&
+    file.n100 === hits?.n100 &&
+    file.n50 === hits?.n50 &&
+    file.misses === hits?.misses &&
+    file.max_combo === row.max_combo &&
+    file.played_at_s === row.unix_time
+  );
+}
+
+export async function forgetUnused(env: Env, files: string[]): Promise<void> {
+  for (const sha256 of new Set(files)) {
+    const gone = await env.DB.prepare(
+      "DELETE FROM replays WHERE sha256 = ? AND NOT EXISTS (SELECT 1 FROM submission_replays WHERE sha256 = ?) RETURNING sha256",
+    )
+      .bind(sha256, sha256)
+      .first();
+    if (gone) {
+      await env.SUBMISSIONS.delete(replayKey(sha256));
+    }
+  }
+}
+
+export async function filesOf(env: Env, id: string): Promise<Map<number, string>> {
+  const { results } = await env.DB.prepare("SELECT row, sha256 FROM submission_replays WHERE submission_id = ?")
+    .bind(id)
+    .all<{ row: number; sha256: string }>();
+  return new Map(results.map(({ row, sha256 }) => [row, sha256]));
+}
+
+export async function attach(request: Request, env: Env, nowS: number, id: string, row: number): Promise<Response> {
+  const osuId = await accountOf(bearerOf(request), env.DB, nowS);
+  if (osuId === null) {
+    return Response.json({ error: "login_required" }, { status: 401 });
+  }
+  if (!(await env.DB.prepare("SELECT 1 FROM submissions WHERE id = ? AND osu_id = ?").bind(id, osuId).first())) {
+    return Response.json({ error: "not_found" }, { status: 404 });
+  }
+  const bytes = await readBytes(request, MAX_REPLAY);
+  if (bytes === null) {
+    return Response.json({ error: "too_big" }, { status: 413 });
+  }
+  const scan = await loadScan(env, id);
+  const claimed = Array.isArray(scan?.lost) ? fieldsOf(scan.lost[row]) : null;
+  if (!claimed) {
+    return Response.json({ error: "not_found" }, { status: 404 });
+  }
+  const file = parseReplay(bytes);
+  if (!file) {
+    return Response.json({ error: "not_a_replay" }, { status: 400 });
+  }
+  if (!samePlay(file, claimed)) {
+    return Response.json({ error: "replay_mismatch" }, { status: 400 });
+  }
+  const sha256 = await sha256Hex(bytes);
+  const owned = await env.DB.prepare(
+    "SELECT COALESCE(SUM(size), 0) AS used, COALESCE(MAX(sha256 = ?), 0) AS held FROM replays WHERE sha256 IN (SELECT r.sha256 FROM submission_replays r JOIN submissions s ON s.id = r.submission_id WHERE s.osu_id = ?)",
+  )
+    .bind(sha256, osuId)
+    .first<{ used: number; held: number }>();
+  if (!owned?.held && (owned?.used ?? 0) + bytes.length > QUOTA) {
+    return Response.json({ error: "quota" }, { status: 409 });
+  }
+  if (!(await env.DB.prepare("SELECT 1 FROM replays WHERE sha256 = ?").bind(sha256).first())) {
+    await env.SUBMISSIONS.put(replayKey(sha256), bytes, { httpMetadata: { contentType: "application/octet-stream" } });
+  }
+  const previous = await env.DB.prepare("SELECT sha256 FROM submission_replays WHERE submission_id = ? AND row = ?")
+    .bind(id, row)
+    .first<{ sha256: string }>();
+  await env.DB.batch([
+    env.DB.prepare("INSERT INTO replays (sha256, size, created_at) VALUES (?, ?, ?) ON CONFLICT(sha256) DO NOTHING").bind(sha256, bytes.length, nowS),
+    env.DB.prepare(
+      "INSERT INTO submission_replays (submission_id, row, sha256) VALUES (?, ?, ?) ON CONFLICT(submission_id, row) DO UPDATE SET sha256 = excluded.sha256",
+    ).bind(id, row, sha256),
+  ]);
+  if (previous && previous.sha256 !== sha256) {
+    await forgetUnused(env, [previous.sha256]);
+  }
+  return Response.json({ sha256 });
+}
+
+export async function serve(env: Env, sha256: string): Promise<Response> {
+  const shared = await env.DB.prepare(
+    "SELECT 1 FROM submission_replays r JOIN submissions s ON s.id = r.submission_id WHERE r.sha256 = ? AND s.visibility = 'public' AND s.status IN ('unverified', 'verified') LIMIT 1",
+  )
+    .bind(sha256)
+    .first();
+  const object = shared ? await env.SUBMISSIONS.get(replayKey(sha256)) : null;
+  if (!object) {
+    return Response.json({ error: "not_found" }, { status: 404 });
+  }
+  return new Response(object.body, {
+    headers: {
+      "content-type": "application/octet-stream",
+      "content-disposition": `attachment; filename="${sha256}.osr"`,
+      "x-content-type-options": "nosniff",
+      "cache-control": "private, max-age=3600",
+    },
+  });
+}

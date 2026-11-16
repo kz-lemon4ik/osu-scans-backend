@@ -3,6 +3,8 @@ import type { Env } from "./env";
 import { snapshot } from "./facts";
 import { gateOf } from "./gate";
 import { readLimited } from "./maps";
+import { forgetUnused } from "./replays";
+import { keyOf } from "./scans";
 
 const MAX_BODY = 2 * 1024 * 1024;
 const HOUR_S = 3600;
@@ -137,24 +139,8 @@ function sentOf(text: string, nowS: number): Sent | null {
   return { app, formula, scan: fields as unknown as SavedScan };
 }
 
-export function keyOf(id: string): string {
-  return `submissions/${id}.json.gz`;
-}
-
 async function gzip(text: string): Promise<ArrayBuffer> {
   return new Response(new Blob([text]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer();
-}
-
-export async function loadScan(env: Env, id: string): Promise<SavedScan | null> {
-  const object = await env.SUBMISSIONS.get(keyOf(id));
-  if (!object) {
-    return null;
-  }
-  try {
-    return objectOf(JSON.parse(await new Response(object.body.pipeThrough(new DecompressionStream("gzip"))).text())) as SavedScan | null;
-  } catch {
-    return null;
-  }
 }
 
 async function sameScan(db: D1Database, osuId: number, hash: string): Promise<Answer | null> {
@@ -306,9 +292,15 @@ export async function removeOwn(request: Request, env: Env, nowS: number, id: st
     return json({ error: "not_found" }, 404);
   }
   await env.SUBMISSIONS.delete(keyOf(id));
+  const { results } = await env.DB.prepare("SELECT sha256 FROM submission_replays WHERE submission_id = ?").bind(id).all<{ sha256: string }>();
   await env.DB.batch([
     env.DB.prepare("DELETE FROM checks WHERE submission_id = ?").bind(id),
+    env.DB.prepare("DELETE FROM submission_replays WHERE submission_id = ?").bind(id),
     env.DB.prepare("DELETE FROM submissions WHERE id = ? AND osu_id = ?").bind(id, osuId),
   ]);
+  await forgetUnused(
+    env,
+    results.map((result) => result.sha256),
+  );
   return new Response(null, { status: 204 });
 }

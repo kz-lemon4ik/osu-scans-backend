@@ -4,6 +4,7 @@ import { accountOf, bearerOf } from "./auth";
 import { MAX_BODY, lookUp, mapsBody, parseMapsRequest, readLimited } from "./maps";
 import { callback, logout, preflight, redeem, startAppLogin, startLogin, whoAmI } from "./login";
 import { runChecks } from "./checks";
+import { attach, serve } from "./replays";
 import { listOwn, removeOwn, setVisibility, submit } from "./submissions";
 import { one, ownForSite, pageOf, player, table } from "./hall";
 
@@ -153,6 +154,14 @@ export default {
         return json({ error: "not_found" }, 404);
       }
       return USERNAME.test(identifier) ? player(env, identifier, pageOf(url)) : json({ error: "not_found" }, 404);
+    }
+    const replay = url.pathname.match(/^\/api\/v1\/submissions\/([A-Za-z0-9_-]{22})\/replays\/(\d{1,5})$/);
+    if (replay) {
+      return request.method === "PUT" ? attach(request, env, nowS, replay[1], Number(replay[2])) : json({ error: "method_not_allowed" }, 405, { allow: "PUT" });
+    }
+    const file = url.pathname.match(/^\/api\/v1\/replays\/([0-9a-f]{64})$/);
+    if (file) {
+      return request.method === "GET" ? serve(env, file[1]) : json({ error: "method_not_allowed" }, 405, { allow: "GET" });
     }
     const owned = url.pathname.match(/^\/api\/v1\/submissions\/([A-Za-z0-9_-]{22})(?:\/(publish|unpublish))?$/);
     if (owned) {

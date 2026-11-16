@@ -2,7 +2,7 @@ import type { Env } from "./env";
 import { type Gathered, type MapFacts, type Read, factsOf, fieldsOf, gatherBest, gatherScores, mapFacts, parsed, playerOf } from "./facts";
 import { LANE, gateOf } from "./gate";
 import { lookUp } from "./maps";
-import { loadScan } from "./submissions";
+import { loadScan } from "./scans";
 
 const MAX_ATTEMPTS = 5;
 const MAX_SCORES = 20;

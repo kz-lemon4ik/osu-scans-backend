@@ -69,12 +69,12 @@ export function parseMapsRequest(text: string): MapsRequest | null {
   return { ids: [...good], md5s: [...hashes], oddIds: [...oddIds], oddMd5s: [...oddMd5s] };
 }
 
-export async function readLimited(request: Request, limit: number): Promise<string | null> {
+export async function readBytes(request: Request, limit: number): Promise<Uint8Array | null> {
   if (Number(request.headers.get("content-length") ?? "0") > limit) {
     return null;
   }
   if (!request.body) {
-    return "";
+    return new Uint8Array();
   }
   const reader = request.body.getReader();
   const parts: Uint8Array[] = [];
@@ -97,7 +97,12 @@ export async function readLimited(request: Request, limit: number): Promise<stri
     all.set(part, at);
     at += part.byteLength;
   }
-  return new TextDecoder().decode(all);
+  return all;
+}
+
+export async function readLimited(request: Request, limit: number): Promise<string | null> {
+  const bytes = await readBytes(request, limit);
+  return bytes === null ? null : new TextDecoder().decode(bytes);
 }
 
 function chunks<T>(items: T[], size: number): T[][] {

@@ -1,6 +1,8 @@
 import { sessionOf } from "./auth";
 import type { Env } from "./env";
-import { json, loadScan, ownList, type SavedScan } from "./submissions";
+import { filesOf } from "./replays";
+import { loadScan } from "./scans";
+import { json, ownList, type SavedScan } from "./submissions";
 
 const TABLE_SIZE = 100;
 const PAGE = 50;
@@ -44,9 +46,9 @@ function rowOf(value: unknown): Record<string, unknown> | null {
   return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
 }
 
-function rowsOf(scan: SavedScan): Record<string, unknown>[] {
-  const rows = Array.isArray(scan.lost) ? scan.lost.map(rowOf) : [];
-  return rows.filter((row): row is Record<string, unknown> => row !== null);
+function rowsOf(scan: SavedScan): { row: Record<string, unknown>; index: number }[] {
+  const rows = Array.isArray(scan.lost) ? scan.lost.map((value, index) => ({ row: rowOf(value), index })) : [];
+  return rows.filter((entry): entry is { row: Record<string, unknown>; index: number } => entry.row !== null);
 }
 
 export function pageOf(url: URL): Page {
@@ -78,9 +80,10 @@ export async function table(env: Env): Promise<Response> {
   );
 }
 
-function lostScore(row: Record<string, unknown>): Record<string, unknown> {
+function lostScore(row: Record<string, unknown>, replay: string | null): Record<string, unknown> {
   const hits = rowOf(row.hits) ?? {};
   return {
+    replay,
     pp: numberOr(row.pp),
     beatmap_id: numberOr(row.beatmap_id),
     beatmapset_id: numberOr(row.beatmapset_id),
@@ -99,7 +102,7 @@ function lostScore(row: Record<string, unknown>): Record<string, unknown> {
   };
 }
 
-function detail(row: Row, scan: SavedScan, page: Page): Record<string, unknown> {
+function detail(row: Row, scan: SavedScan, page: Page, files: Map<number, string>): Record<string, unknown> {
   const shownRows = rowsOf(scan);
   return {
     metadata: { analysis_timestamp: iso(row.made_at), user_identifier: row.username },
@@ -111,7 +114,7 @@ function detail(row: Row, scan: SavedScan, page: Page): Record<string, unknown> 
       delta_pp: row.lost_pp,
       current_global_rank: row.global_rank ?? 0,
     },
-    lost_scores: shownRows.slice(page.offset, page.offset + page.limit).map(lostScore),
+    lost_scores: shownRows.slice(page.offset, page.offset + page.limit).map(({ row: lost, index }) => lostScore(lost, files.get(index) ?? null)),
     total_count: shownRows.length,
     verified: row.status === "verified",
   };
@@ -143,7 +146,7 @@ async function shown(env: Env, row: Row | null, page: Page): Promise<Response> {
   if (!row || !scan) {
     return json({ error: "not_found" }, 404);
   }
-  return json(detail(row, scan, page));
+  return json(detail(row, scan, page, await filesOf(env, row.id)));
 }
 
 export async function player(env: Env, identifier: string, page: Page): Promise<Response> {

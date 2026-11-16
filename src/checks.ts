@@ -169,7 +169,7 @@ async function finish(env: Env, waiting: Waiting, answer: Verdict, nowS: number)
 
 export async function reportStalled(env: Env, nowS: number): Promise<void> {
   const row = await env.DB.prepare(
-    "SELECT COUNT(*) FILTER (WHERE c.verdict IS NULL AND s.status = 'unverified') AS waiting, MIN(s.published_at) FILTER (WHERE c.verdict IS NULL AND s.status = 'unverified') AS oldest, COUNT(*) FILTER (WHERE c.verdict = 'failed') AS failed FROM checks c JOIN submissions s ON s.id = c.submission_id WHERE s.visibility = 'public'",
+    "SELECT COUNT(*) FILTER (WHERE c.verdict IS NULL) AS waiting, MIN(s.published_at) FILTER (WHERE c.verdict IS NULL) AS oldest, COUNT(*) FILTER (WHERE c.verdict = 'failed') AS failed FROM checks c JOIN submissions s ON s.id = c.submission_id WHERE s.visibility = 'public' AND s.status = 'unverified'",
   ).first<{ waiting: number; oldest: number | null; failed: number }>();
   const lines: string[] = [];
   if (row?.oldest != null && nowS - row.oldest >= STALLED_S) {

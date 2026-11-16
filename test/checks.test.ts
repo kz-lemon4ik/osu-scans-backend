@@ -704,6 +704,15 @@ describe("checks", () => {
     expect(await checkOf(id)).toMatchObject({ attempts: 3 });
   });
 
+  it("a failed check on a submission already decided by hand stays out of the daily report", async () => {
+    const { id } = await published();
+    await env.DB.prepare("UPDATE checks SET verdict = 'failed' WHERE submission_id = ?").bind(id).run();
+    await env.DB.prepare("UPDATE submissions SET status = 'hidden' WHERE id = ?").bind(id).run();
+    const run = relay();
+    await reportStalled(run.env, nowS());
+    expect(run.texts).toEqual([]);
+  });
+
   it("the daily report also names the checks that failed", async () => {
     const { id } = await published();
     await env.DB.prepare("UPDATE checks SET verdict = 'failed' WHERE submission_id = ?").bind(id).run();

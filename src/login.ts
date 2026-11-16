@@ -15,7 +15,7 @@ import { gateOf } from "./gate";
 import { readLimited } from "./maps";
 import { OSU_ORIGIN, type OsuUser, exchangeCode, me } from "./osu";
 
-const LOGIN_TTL_S = 600;
+export const LOGIN_TTL_S = 600;
 const LOGIN_COOKIE = "lost_scores_login";
 const HEX_64 = /^[0-9a-f]{64}$/;
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;

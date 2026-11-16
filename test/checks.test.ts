@@ -219,11 +219,13 @@ describe("checks", () => {
   it("a failing checker is tried again and ends failed after five attempts", async () => {
     const { id } = await published();
     const run = checker(() => new Response("oops", { status: 500 }));
+    let at = nowS();
     for (let attempt = 1; attempt <= 4; attempt += 1) {
-      await runChecks(run.env, nowS());
+      await runChecks(run.env, at);
       expect(await checkOf(id)).toMatchObject({ attempts: attempt, verdict: null });
+      at += 3600;
     }
-    await runChecks(run.env, nowS());
+    await runChecks(run.env, at);
     const row = await checkOf(id);
     expect(row).toMatchObject({ attempts: 5, verdict: "failed" });
     expect(JSON.parse(row?.notes ?? "[]")).toEqual([expect.objectContaining({ code: "checker_failed", flag: true })]);
@@ -240,8 +242,10 @@ describe("checks", () => {
       () => new Response("not json"),
       () => ({ need: { user: false, beatmap_ids: [] } }),
     ];
+    let at = nowS();
     for (const reply of replies) {
-      await runChecks(checker(reply).env, nowS());
+      await runChecks(checker(reply).env, at);
+      at += 3600;
     }
     expect(await checkOf(id)).toMatchObject({ attempts: 4, verdict: null });
   });
@@ -561,7 +565,7 @@ describe("checks", () => {
       expect(await checkOf(id)).toMatchObject({ verdict: null, attempts: 1 });
       expect(osu.apiCalls()).toHaveLength(0);
       const twenty = checker(scoresWanted(Array.from({ length: 20 }, (_, index) => 30 + index)));
-      await runChecks(twenty.env, nowS() + 60);
+      await runChecks(twenty.env, nowS() + 3600);
       expect(osu.apiCalls()).toHaveLength(20);
       expect(await statusOf(id)).toBe("verified");
     } finally {
@@ -596,7 +600,7 @@ describe("checks", () => {
     const other = await published(8);
     const failing = checker(() => new Response("down", { status: 500 }));
     for (let attempt = 0; attempt < 5; attempt++) {
-      await runChecks(failing.env, nowS() + 120 + attempt);
+      await runChecks(failing.env, nowS() + 120 + attempt * 3600);
     }
     expect(await checkOf(other.id)).toMatchObject({ verdict: "failed" });
     expect(await env.DB.prepare("SELECT flagged FROM account_flags WHERE osu_id = 8").first()).toBeNull();
@@ -612,7 +616,7 @@ describe("checks", () => {
         const { id } = await published(osuId);
         const run = checker((body) => (body.facts ? passed : { need: { ...need, beatmap_ids: [] } }));
         for (let attempt = 1; attempt <= 5; attempt += 1) {
-          await runChecks(run.env, nowS());
+          await runChecks(run.env, nowS() + osuId * 100_000 + attempt * 3600);
         }
         const row = await checkOf(id);
         expect(row, String(osuId)).toMatchObject({ attempts: 5, verdict: "failed" });
@@ -682,5 +686,30 @@ describe("checks", () => {
     await worker.scheduled(createScheduledController({ cron: DAILY }), run.env, ctx);
     await waitOnExecutionContext(ctx);
     expect(run.texts).toHaveLength(1);
+  });
+
+  it("a failing checker waits longer before each new attempt", async () => {
+    const { id } = await published();
+    const run = checker(() => new Response("oops", { status: 500 }));
+    const start = nowS();
+    await runChecks(run.env, start);
+    expect(await checkOf(id)).toMatchObject({ attempts: 1 });
+    await runChecks(run.env, start + 60);
+    expect(await checkOf(id)).toMatchObject({ attempts: 1 });
+    await runChecks(run.env, start + 120);
+    expect(await checkOf(id)).toMatchObject({ attempts: 2 });
+    await runChecks(run.env, start + 120 + 180);
+    expect(await checkOf(id)).toMatchObject({ attempts: 2 });
+    await runChecks(run.env, start + 120 + 240);
+    expect(await checkOf(id)).toMatchObject({ attempts: 3 });
+  });
+
+  it("the daily report also names the checks that failed", async () => {
+    const { id } = await published();
+    await env.DB.prepare("UPDATE checks SET verdict = 'failed' WHERE submission_id = ?").bind(id).run();
+    const run = relay();
+    await reportStalled(run.env, nowS());
+    expect(run.texts).toHaveLength(1);
+    expect(run.texts[0]).toContain("не удалась");
   });
 });

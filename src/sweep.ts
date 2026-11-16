@@ -1,5 +1,6 @@
 import type { Env } from "./env";
 import { chunked } from "./gate";
+import { LOGIN_TTL_S } from "./login";
 
 export const DAILY = "17 4 * * *";
 const SETTLE_S = 3600;
@@ -41,6 +42,10 @@ async function strays(env: Env, prefix: string, beforeS: number, known: (keys: s
 }
 
 export async function sweep(env: Env, nowS: number): Promise<void> {
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM sessions WHERE expires_at <= ?").bind(nowS),
+    env.DB.prepare("DELETE FROM logins WHERE created_at <= ?").bind(nowS - LOGIN_TTL_S),
+  ]);
   const beforeS = nowS - SETTLE_S;
   const { results } = await env.DB.prepare(
     "DELETE FROM replays WHERE created_at < ? AND NOT EXISTS (SELECT 1 FROM submission_replays l WHERE l.sha256 = replays.sha256) RETURNING object_key",

@@ -7,6 +7,7 @@ import { loadScan } from "./scans";
 
 const MAX_ATTEMPTS = 5;
 const STALLED_S = 6 * 3600;
+const RETRY_BASE_S = 60;
 const UNREADABLE = "osu! gave answers the check could not read";
 const MAX_SCORES = 20;
 const CHECKS_PER_TICK = 3;
@@ -136,7 +137,9 @@ async function settle(env: Env, id: string, answer: Verdict, nowS: number): Prom
 async function failed(env: Env, waiting: Waiting, nowS: number, reason = "the checker did not answer"): Promise<void> {
   const attempts = waiting.attempts + 1;
   if (attempts < MAX_ATTEMPTS) {
-    await env.DB.prepare("UPDATE checks SET attempts = ?, queued_at = ? WHERE submission_id = ?").bind(attempts, nowS, waiting.submission_id).run();
+    await env.DB.prepare("UPDATE checks SET attempts = ?, queued_at = ? WHERE submission_id = ?")
+      .bind(attempts, nowS + RETRY_BASE_S * 2 ** attempts, waiting.submission_id)
+      .run();
     return;
   }
   const note: Note = { code: "checker_failed", beatmap_id: null, flag: true, detail: `${reason} after ${MAX_ATTEMPTS} attempts` };
@@ -166,13 +169,19 @@ async function finish(env: Env, waiting: Waiting, answer: Verdict, nowS: number)
 
 export async function reportStalled(env: Env, nowS: number): Promise<void> {
   const row = await env.DB.prepare(
-    "SELECT COUNT(*) AS waiting, MIN(s.published_at) AS oldest FROM checks c JOIN submissions s ON s.id = c.submission_id WHERE c.verdict IS NULL AND s.visibility = 'public' AND s.status = 'unverified'",
-  ).first<{ waiting: number; oldest: number | null }>();
-  if (row?.oldest == null || nowS - row.oldest < STALLED_S) {
-    return;
+    "SELECT COUNT(*) FILTER (WHERE c.verdict IS NULL AND s.status = 'unverified') AS waiting, MIN(s.published_at) FILTER (WHERE c.verdict IS NULL AND s.status = 'unverified') AS oldest, COUNT(*) FILTER (WHERE c.verdict = 'failed') AS failed FROM checks c JOIN submissions s ON s.id = c.submission_id WHERE s.visibility = 'public'",
+  ).first<{ waiting: number; oldest: number | null; failed: number }>();
+  const lines: string[] = [];
+  if (row?.oldest != null && nowS - row.oldest >= STALLED_S) {
+    const hours = Math.floor((nowS - row.oldest) / 3600);
+    lines.push(`Lost Scores: проверки отправок застряли: ждут ${row.waiting}, самая старая опубликована ${hours} ч назад.`);
   }
-  const hours = Math.floor((nowS - row.oldest) / 3600);
-  await notify(env, `Lost Scores: проверки отправок застряли: ждут ${row.waiting}, самая старая опубликована ${hours} ч назад.`);
+  if (row && row.failed > 0) {
+    lines.push(`Lost Scores: проверка не удалась у ${row.failed} опубликованных отправок, они ждут тебя.`);
+  }
+  if (lines.length > 0) {
+    await notify(env, lines.join("\n"));
+  }
 }
 
 export async function runChecks(env: Env, nowS: number): Promise<void> {
@@ -185,8 +194,10 @@ export async function runChecks(env: Env, nowS: number): Promise<void> {
 
 async function runOne(env: Env, nowS: number): Promise<boolean> {
   const waiting = await env.DB.prepare(
-    "SELECT c.submission_id, c.attempts, c.facts, COALESCE(f.flagged, 0) AS flagged, s.osu_id, s.made_at, s.app, s.formula FROM checks c JOIN submissions s ON s.id = c.submission_id LEFT JOIN account_flags f ON f.osu_id = s.osu_id WHERE c.verdict IS NULL AND s.visibility = 'public' AND s.status = 'unverified' ORDER BY c.queued_at, c.submission_id LIMIT 1",
-  ).first<Waiting>();
+    "SELECT c.submission_id, c.attempts, c.facts, COALESCE(f.flagged, 0) AS flagged, s.osu_id, s.made_at, s.app, s.formula FROM checks c JOIN submissions s ON s.id = c.submission_id LEFT JOIN account_flags f ON f.osu_id = s.osu_id WHERE c.verdict IS NULL AND s.visibility = 'public' AND s.status = 'unverified' AND c.queued_at <= ? ORDER BY c.queued_at, c.submission_id LIMIT 1",
+  )
+    .bind(nowS)
+    .first<Waiting>();
   if (!waiting) {
     return false;
   }

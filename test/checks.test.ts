@@ -271,4 +271,33 @@ describe("checks", () => {
       osu.restore();
     }
   });
+
+  it("the checker gets the player's best scores when it asks", async () => {
+    const page = (count: number, start: number) =>
+      Array.from({ length: count }, (_, index) => ({ id: start + index, pp: 300 - (start + index) / 10, beatmap: { id: 5000 + start + index } }));
+    for (const [osuId, first, second, offsets, total] of [
+      [7, [...page(99, 0), { id: 99, pp: null, beatmap: { id: 5099 } }], page(30, 100), ["0", "100"], 129],
+      [8, page(40, 0), [], ["0"], 40],
+    ] as const) {
+      const { id } = await published(osuId);
+      const osu = fakeOsu((url) => {
+        if (url.pathname !== `/api/v2/users/${osuId}/scores/best`) {
+          return undefined;
+        }
+        return Response.json(url.searchParams.get("offset") === "0" ? first : second);
+      });
+      try {
+        const run = checker((body) => (body.facts ? passed : { need: { user: false, beatmap_ids: [], best: true } }));
+        await runChecks(run.env, nowS());
+        const best = (run.calls[1].facts as { best: { beatmap_id: number; pp: number }[] }).best;
+        expect(best).toHaveLength(total);
+        expect(best[0]).toEqual({ beatmap_id: 5000, pp: 300 });
+        const asked = osu.apiCalls().filter((call) => call.url.pathname === `/api/v2/users/${osuId}/scores/best`);
+        expect(asked.map((call) => call.url.searchParams.get("offset"))).toEqual(offsets);
+        expect(await statusOf(id)).toBe("verified");
+      } finally {
+        osu.restore();
+      }
+    }
+  });
 });

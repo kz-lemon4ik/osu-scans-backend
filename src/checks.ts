@@ -8,6 +8,7 @@ const MAX_ATTEMPTS = 5;
 const MAP_BATCH = 50;
 const MAX_NOTES = 100;
 const MAX_DETAIL = 200;
+const BEST_PAGE = 100;
 
 export interface OsuUser {
   pp: number;
@@ -23,9 +24,15 @@ export interface MapFacts {
   objects: number | null;
 }
 
+export interface BestScore {
+  beatmap_id: number;
+  pp: number;
+}
+
 interface Facts {
   user?: OsuUser | null;
   maps?: Record<string, MapFacts | null>;
+  best?: BestScore[] | null;
 }
 
 interface Note {
@@ -40,7 +47,7 @@ interface Verdict {
   notes: Note[];
 }
 
-type Answer = { need: { user: boolean; beatmap_ids: number[] } } | Verdict;
+type Answer = { need: { user: boolean; beatmap_ids: number[]; best: boolean } } | Verdict;
 
 interface Waiting {
   submission_id: string;
@@ -109,8 +116,14 @@ function noteOk(value: unknown): boolean {
 function answerOf(value: unknown): Answer | null {
   const answer = fieldsOf(value);
   const need = fieldsOf(answer?.need);
-  if (need && typeof need.user === "boolean" && Array.isArray(need.beatmap_ids) && need.beatmap_ids.every((id) => Number.isInteger(id))) {
-    return { need: { user: need.user, beatmap_ids: need.beatmap_ids as number[] } };
+  if (
+    need &&
+    typeof need.user === "boolean" &&
+    (need.best === undefined || typeof need.best === "boolean") &&
+    Array.isArray(need.beatmap_ids) &&
+    need.beatmap_ids.every((id) => Number.isInteger(id))
+  ) {
+    return { need: { user: need.user, beatmap_ids: need.beatmap_ids as number[], best: need.best === true } };
   }
   if (answer && (answer.verdict === "passed" || answer.verdict === "flagged") && Array.isArray(answer.notes) && answer.notes.every(noteOk)) {
     return { verdict: answer.verdict, notes: answer.notes as Note[] };
@@ -140,6 +153,46 @@ async function playerOf(env: Env, osuId: number): Promise<OsuUser | null | undef
     return null;
   }
   return answer.status === 200 ? (userFacts(answer.body) ?? undefined) : undefined;
+}
+
+function pageOf(body: string): { plays: BestScore[]; size: number } | null {
+  let scores: unknown;
+  try {
+    scores = JSON.parse(body);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(scores)) {
+    return null;
+  }
+  const plays = scores.flatMap((score) => {
+    const fields = fieldsOf(score);
+    const id = fieldsOf(fields?.beatmap)?.id;
+    return typeof fields?.pp === "number" && Number.isFinite(fields.pp) && Number.isInteger(id) ? [{ beatmap_id: id as number, pp: fields.pp }] : [];
+  });
+  return { plays, size: scores.length };
+}
+
+async function bestOf(env: Env, osuId: number): Promise<BestScore[] | null | undefined> {
+  const plays: BestScore[] = [];
+  for (const offset of [0, BEST_PAGE]) {
+    const answer = await gateOf(env).player(`/users/${osuId}/scores/best?mode=osu&limit=${BEST_PAGE}&offset=${offset}`, SOURCE);
+    if (answer.kind !== "ok" || (answer.status !== 200 && answer.status !== 404)) {
+      return undefined;
+    }
+    if (answer.status === 404) {
+      return null;
+    }
+    const page = pageOf(answer.body);
+    if (page === null) {
+      return undefined;
+    }
+    plays.push(...page.plays);
+    if (page.size < BEST_PAGE) {
+      break;
+    }
+  }
+  return plays;
 }
 
 async function mapsOf(env: Env, ids: number[], nowS: number): Promise<{ maps: Record<string, MapFacts | null>; pending: number[] }> {
@@ -241,6 +294,13 @@ export async function runChecks(env: Env, nowS: number): Promise<void> {
       return wait(env, waiting, nowS);
     }
     facts.user = user;
+  }
+  if (first.need.best) {
+    const best = await bestOf(env, waiting.osu_id);
+    if (best === undefined) {
+      return wait(env, waiting, nowS);
+    }
+    facts.best = best;
   }
   if (first.need.beatmap_ids.length > 0) {
     let found = await mapsOf(env, first.need.beatmap_ids, nowS);

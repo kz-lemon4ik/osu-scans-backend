@@ -57,8 +57,8 @@ const DAY_FLUSH = 100;
 const MINUTE_MS = 60_000;
 const LOGINS_PER_MINUTE = 10;
 const PLAYER_CALLS_PER_MINUTE = 6;
-const LANE_GAP_MS = 30_000;
 const LANE_FREE_SLOTS = PLAYER_HEADROOM + 10;
+const MIN_RATE = LANE_FREE_SLOTS + 2;
 const MD5 = /^[0-9a-f]{32}$/;
 
 export function limits(env: Env): { rate: number; ceiling: number; accountCeiling: number; inline: number } {
@@ -66,8 +66,8 @@ export function limits(env: Env): { rate: number; ceiling: number; accountCeilin
   const ceiling = Number(env.DAILY_CEILING);
   const accountCeiling = Number(env.ACCOUNT_CEILING);
   const inline = Number(env.INLINE_CALLS);
-  if (!Number.isInteger(rate) || rate <= PLAYER_HEADROOM || rate > 60) {
-    throw new Error("OSU_RATE_PER_MINUTE must be a whole number from 6 to 60");
+  if (!Number.isInteger(rate) || rate < MIN_RATE || rate > 60) {
+    throw new Error(`OSU_RATE_PER_MINUTE must be a whole number from ${MIN_RATE} to 60`);
   }
   if (!Number.isInteger(ceiling) || ceiling < 1) {
     throw new Error("DAILY_CEILING must be a whole number above 0");
@@ -104,7 +104,6 @@ export class OsuGate extends DurableObject<Env> {
   private logins: number[] = [];
   private running = false;
   private playerCalls = new Map<string, number[]>();
-  private laneAt = 0;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -116,7 +115,6 @@ export class OsuGate extends DurableObject<Env> {
       ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS usage (source TEXT PRIMARY KEY, count INTEGER NOT NULL)");
       this.calls = (await ctx.storage.get<number[]>("calls")) ?? [];
       this.day = (await ctx.storage.get<Day>("day")) ?? { date: "", count: 0 };
-      this.laneAt = (await ctx.storage.get<number>("lane")) ?? 0;
     });
   }
 
@@ -233,9 +231,6 @@ export class OsuGate extends DurableObject<Env> {
     if (wait > 0) {
       return { kind: "later", at: now + wait };
     }
-    if (lane) {
-      await this.laneTaken(now);
-    }
     this.turn += 1;
     this.turns.set(batch.source, this.turn);
     const values = batch.keys.map((key) => this.items.get(key)?.value ?? "");
@@ -320,17 +315,14 @@ export class OsuGate extends DurableObject<Env> {
     if (cached) {
       return cached;
     }
-    const queued = [...this.bySource.keys()].some((source) => source !== LANE);
-    const gap = Math.max(this.laneAt + LANE_GAP_MS - now, queued ? NEXT_RUN_MS : 0);
-    if (gap > 0) {
-      return { kind: "busy", retryAfter: Math.max(1, Math.ceil(gap / 1000)) };
+    if ([...this.bySource.keys()].some((source) => source !== LANE)) {
+      return { kind: "busy", retryAfter: 1 };
     }
     const token = await this.freshToken(now);
     const wait = await this.takeSlots(token ? 1 : 2, now, rate - LANE_FREE_SLOTS, rate);
     if (wait > 0) {
       return { kind: "busy", retryAfter: Math.max(1, Math.ceil(wait / 1000)) };
     }
-    await this.laneTaken(now);
     return this.fetchCached(path, version, token, now);
   }
 
@@ -349,11 +341,6 @@ export class OsuGate extends DurableObject<Env> {
   private async freshToken(now: number): Promise<Token | undefined> {
     const token = await this.ctx.storage.get<Token>("token");
     return token !== undefined && token.expiresAt - TOKEN_MARGIN_MS > now ? token : undefined;
-  }
-
-  private async laneTaken(now: number): Promise<void> {
-    this.laneAt = now;
-    await this.ctx.storage.put("lane", now);
   }
 
   private async fetchCached(path: string, version: string | undefined, token: Token | undefined, now: number): Promise<GateAnswer> {
@@ -425,10 +412,9 @@ export class OsuGate extends DurableObject<Env> {
       if (source === LANE && this.bySource.size > 1) {
         continue;
       }
-      const opensAt = source === LANE ? this.laneAt + LANE_GAP_MS : 0;
       let ready = false;
       for (const key of keys) {
-        const at = Math.max(this.items.get(key)?.nextAt ?? Infinity, opensAt);
+        const at = this.items.get(key)?.nextAt ?? Infinity;
         if (at <= now) {
           ready = true;
           break;

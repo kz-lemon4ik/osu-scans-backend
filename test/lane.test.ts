@@ -11,20 +11,12 @@ function gate() {
   return gateOf(env);
 }
 
-async function restarted(change: (storage: DurableObjectStorage) => Promise<void>): Promise<void> {
-  await runInDurableObject(gate(), async (_: OsuGate, state) => change(state.storage));
-  await abortAllDurableObjects();
-}
-
-function rewind(ms: number): Promise<void> {
-  return restarted(async (storage) => storage.put("lane", ((await storage.get<number>("lane")) ?? 0) - ms));
-}
-
-function used(calls: number): Promise<void> {
-  return restarted(async (storage) => {
-    await storage.put("calls", Array.from({ length: calls }, () => Date.now()));
-    await storage.put("token", { value: "t0", expiresAt: Date.now() + 86_400_000 });
+async function used(calls: number): Promise<void> {
+  await runInDurableObject(gate(), async (_: OsuGate, state) => {
+    await state.storage.put("calls", Array.from({ length: calls }, () => Date.now()));
+    await state.storage.put("token", { value: "t0", expiresAt: Date.now() + 86_400_000 });
   });
+  await abortAllDurableObjects();
 }
 
 function players(url: URL): Response | undefined {
@@ -45,19 +37,18 @@ function askedMaps(): number[] {
 }
 
 describe("the slow lane", () => {
-  it("the lane answers one request every thirty seconds and cached ones at any time", async () => {
+  it("the lane takes the room players leave and answers cached requests at any time", async () => {
     osu = fakeOsu(players);
-    expect((await gate().lane("/users/1/osu?key=id")).kind).toBe("ok");
+    await used(40);
+    for (const id of [1, 2, 3, 4, 5]) {
+      expect((await gate().lane(`/users/${id}/osu?key=id`)).kind, String(id)).toBe("ok");
+    }
+    expect(await gate().lane("/users/6/osu?key=id")).toMatchObject({ kind: "busy" });
     for (let i = 0; i < 12; i++) {
       expect((await gate().lane("/users/1/osu?key=id")).kind).toBe("ok");
     }
     expect((await gate().enqueue(LANE, [5000], [])).kind).toBe("queued");
-    expect(await gate().lane("/users/2/osu?key=id")).toMatchObject({ kind: "busy" });
-    await rewind(25_000);
-    expect(await gate().lane("/users/2/osu?key=id")).toMatchObject({ kind: "busy" });
-    await rewind(5_000);
-    expect((await gate().lane("/users/2/osu?key=id")).kind).toBe("ok");
-    expect(osu.apiCalls().map((call) => call.url.pathname)).toEqual(["/api/v2/users/1/osu", "/api/v2/users/2/osu"]);
+    expect(osu.apiCalls().map((call) => call.url.pathname)).toEqual([1, 2, 3, 4, 5].map((id) => `/api/v2/users/${id}/osu`));
   });
 
   it("the lane waits while players fill the window", async () => {
@@ -71,7 +62,6 @@ describe("the slow lane", () => {
     expect((await gate().lane("/users/1/osu?key=id")).kind).toBe("ok");
     expect(osu.apiCalls().map((call) => call.url.pathname)).toEqual(["/api/v2/users/2/osu", "/api/v2/users/1/osu"]);
     await used(44);
-    await rewind(30_000);
     await gate().enqueue(LANE, [5000], []);
     expect(askedMaps()).toEqual([5000]);
   });
@@ -84,15 +74,14 @@ describe("the slow lane", () => {
     expect(await gate().lane("/users/1/osu?key=id")).toMatchObject({ kind: "busy" });
     while (await runDurableObjectAlarm(gate())) {}
     expect(askedMaps()).toEqual([...ids, 5000, 5001]);
-    expect(await gate().lane("/users/1/osu?key=id")).toMatchObject({ kind: "busy" });
+    expect((await gate().lane("/users/1/osu?key=id")).kind).toBe("ok");
     await gate().enqueue(LANE, [5002], []);
-    expect(askedMaps()).toEqual([...ids, 5000, 5001]);
+    expect(askedMaps()).toEqual([...ids, 5000, 5001, 5002]);
   });
 
   it("the version header goes only with the lane's request that asks for it", async () => {
     osu = fakeOsu((url) => (url.pathname === "/api/v2/beatmaps/1/scores/users/7/all" ? Response.json({ scores: [] }) : players(url)));
     expect((await gate().lane("/beatmaps/1/scores/users/7/all?ruleset=osu", "20240529")).kind).toBe("ok");
-    await rewind(30_000);
     expect((await gate().lane("/users/7/osu?key=id")).kind).toBe("ok");
     expect((await gate().player("/users/8/osu?key=id", "player:8")).kind).toBe("ok");
     expect(osu.apiCalls().map((call) => [call.url.pathname, call.version])).toEqual([

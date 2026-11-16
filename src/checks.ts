@@ -5,6 +5,8 @@ import { lookUp } from "./maps";
 import { loadScan } from "./submissions";
 
 const MAX_ATTEMPTS = 5;
+const MAX_SCORES = 10;
+const CHECKS_PER_TICK = 3;
 const MAP_BATCH = 50;
 const MAX_NOTES = 100;
 const MAX_DETAIL = 200;
@@ -56,7 +58,7 @@ function answerOf(value: unknown): Answer | null {
     typeof need.user === "boolean" &&
     (need.best === undefined || typeof need.best === "boolean") &&
     idsOk(need.beatmap_ids) &&
-    (need.scores === undefined || idsOk(need.scores))
+    (need.scores === undefined || (idsOk(need.scores) && need.scores.length <= MAX_SCORES))
   ) {
     return { need: { user: need.user, beatmap_ids: need.beatmap_ids, best: need.best === true, scores: need.scores ?? [] } };
   }
@@ -142,24 +144,35 @@ async function wait(env: Env, waiting: Waiting, nowS: number, gathered: Gathered
   await statement.run();
 }
 
-async function finish(env: Env, waiting: Waiting, answer: Verdict, nowS: number): Promise<void> {
+async function finish(env: Env, waiting: Waiting, answer: Verdict, nowS: number): Promise<boolean> {
   try {
     await settle(env, waiting.submission_id, answer, nowS);
+    return true;
   } catch {
     await failed(env, waiting, nowS);
+    return false;
   }
 }
 
 export async function runChecks(env: Env, nowS: number): Promise<void> {
+  for (let turn = 0; turn < CHECKS_PER_TICK; turn++) {
+    if (!(await runOne(env, nowS))) {
+      return;
+    }
+  }
+}
+
+async function runOne(env: Env, nowS: number): Promise<boolean> {
   const waiting = await env.DB.prepare(
     "SELECT c.submission_id, c.attempts, c.facts, s.osu_id, s.made_at, s.app, s.formula FROM checks c JOIN submissions s ON s.id = c.submission_id WHERE c.verdict IS NULL AND s.visibility = 'public' AND s.status = 'unverified' ORDER BY c.queued_at, c.submission_id LIMIT 1",
   ).first<Waiting>();
   if (!waiting) {
-    return;
+    return false;
   }
   const scan = await loadScan(env, waiting.submission_id);
   if (!scan) {
-    return failed(env, waiting, nowS);
+    await failed(env, waiting, nowS);
+    return false;
   }
   const submission = {
     id: waiting.submission_id,
@@ -174,7 +187,8 @@ export async function runChecks(env: Env, nowS: number): Promise<void> {
   const known = factsOf(gathered);
   const first = await ask(env, Object.keys(known).length > 0 ? { submission, facts: known } : { submission });
   if (!first) {
-    return failed(env, waiting, nowS);
+    await failed(env, waiting, nowS);
+    return false;
   }
   if ("verdict" in first) {
     return finish(env, waiting, first, nowS);
@@ -182,15 +196,18 @@ export async function runChecks(env: Env, nowS: number): Promise<void> {
   if (first.need.user) {
     const user = await playerOf(read, waiting.osu_id);
     if (user === undefined) {
-      return wait(env, waiting, nowS, gathered);
+      await wait(env, waiting, nowS, gathered);
+      return false;
     }
     gathered.user = user;
   }
   if (first.need.best && !(await gatherBest(read, waiting.osu_id, gathered))) {
-    return wait(env, waiting, nowS, gathered);
+    await wait(env, waiting, nowS, gathered);
+    return false;
   }
   if (first.need.scores.length > 0 && !(await gatherScores(read, waiting.osu_id, first.need.scores, gathered))) {
-    return wait(env, waiting, nowS, gathered);
+    await wait(env, waiting, nowS, gathered);
+    return false;
   }
   const facts = factsOf(gathered);
   if (first.need.beatmap_ids.length > 0) {
@@ -199,14 +216,16 @@ export async function runChecks(env: Env, nowS: number): Promise<void> {
       await gateOf(env).enqueue(LANE, found.pending.slice(0, MAP_BATCH), []);
       found = await mapsOf(env, first.need.beatmap_ids, nowS);
       if (found.pending.length > 0) {
-        return wait(env, waiting, nowS, gathered);
+        await wait(env, waiting, nowS, gathered);
+        return false;
       }
     }
     facts.maps = found.maps;
   }
   const second = await ask(env, { submission, facts });
   if (!second || !("verdict" in second)) {
-    return failed(env, waiting, nowS);
+    await failed(env, waiting, nowS);
+    return false;
   }
   return finish(env, waiting, second, nowS);
 }

@@ -94,7 +94,6 @@ function scoresWanted(maps: number[]) {
 
 async function later(): Promise<void> {
   await runInDurableObject(gateOf(env), async (_: OsuGate, state) => {
-    await state.storage.put("lane", 0);
     state.storage.sql.exec("DELETE FROM cache");
   });
   await abortAllDurableObjects();
@@ -265,12 +264,14 @@ describe("checks", () => {
     expect(await checkOf(raced.id)).toMatchObject({ verdict: "passed" });
   });
 
-  it("a cron tick runs one check", async () => {
-    const { id } = await published();
+  it("a cron tick runs the waiting checks one after another", async () => {
+    const first = await published(7);
+    const second = await published(8);
     const ctx = createExecutionContext();
     await worker.scheduled(createScheduledController({ cron: "* * * * *" }), env, ctx);
     await waitOnExecutionContext(ctx);
-    expect(await statusOf(id)).toBe("verified");
+    expect(await statusOf(first.id)).toBe("verified");
+    expect(await statusOf(second.id)).toBe("verified");
   });
 
   it("oversized notes are stored short and the next check runs", async () => {
@@ -338,10 +339,7 @@ describe("checks", () => {
       });
       try {
         const run = checker((body) => (body.facts ? passed : { need: { user: false, beatmap_ids: [], best: true } }));
-        for (let tick = 0; tick < offsets.length; tick++) {
-          await later();
-          await runChecks(run.env, nowS());
-        }
+        await runChecks(run.env, nowS());
         const best = (run.calls.at(-1)?.facts as { best: { beatmap_id: number; pp: number }[] }).best;
         expect(best).toHaveLength(total);
         expect(best[0]).toEqual({ beatmap_id: 5000, pp: 300 });
@@ -359,11 +357,15 @@ describe("checks", () => {
     const user = { id: 7, username: "Synthetic", statistics: { pp: 1000, global_rank: 12345, hit_accuracy: 98.1 } };
     const page = (count: number, start: number) =>
       Array.from({ length: count }, (_, index) => ({ id: start + index, pp: 300 - (start + index) / 10, beatmap: { id: 5000 + start + index } }));
+    let down = true;
     const osu = fakeOsu((url) => {
       if (url.pathname === "/api/v2/users/7/osu") {
         return Response.json(user);
       }
       if (url.pathname === "/api/v2/users/7/scores/best") {
+        if (url.searchParams.get("offset") === "100" && down) {
+          return new Response("oops", { status: 500 });
+        }
         return Response.json(url.searchParams.get("offset") === "0" ? page(100, 0) : page(20, 100));
       }
       return undefined;
@@ -375,14 +377,17 @@ describe("checks", () => {
       });
       const asked = () => osu.apiCalls().map((call) => `${call.url.pathname}${call.url.searchParams.has("offset") ? `@${call.url.searchParams.get("offset")}` : ""}`);
       await runChecks(run.env, nowS());
-      expect(asked()).toEqual(["/api/v2/users/7/osu"]);
+      expect(asked()).toEqual(["/api/v2/users/7/osu", "/api/v2/users/7/scores/best@0", "/api/v2/users/7/scores/best@100"]);
       expect(await statusOf(id)).toBe("unverified");
+      down = false;
       await later();
       await runChecks(run.env, nowS() + 60);
-      expect(asked()).toEqual(["/api/v2/users/7/osu", "/api/v2/users/7/scores/best@0"]);
-      await later();
-      await runChecks(run.env, nowS() + 120);
-      expect(asked()).toEqual(["/api/v2/users/7/osu", "/api/v2/users/7/scores/best@0", "/api/v2/users/7/scores/best@100"]);
+      expect(asked()).toEqual([
+        "/api/v2/users/7/osu",
+        "/api/v2/users/7/scores/best@0",
+        "/api/v2/users/7/scores/best@100",
+        "/api/v2/users/7/scores/best@100",
+      ]);
       expect((run.calls.at(-1)?.facts as { best: unknown[] }).best).toHaveLength(120);
       expect(await statusOf(id)).toBe("verified");
     } finally {
@@ -420,9 +425,6 @@ describe("checks", () => {
     try {
       const run = checker(scoresWanted([11, 12]));
       await runChecks(run.env, nowS());
-      expect(await statusOf(id)).toBe("unverified");
-      await later();
-      await runChecks(run.env, nowS() + 60);
       expect(run.calls.at(-1)?.facts).toEqual({
         scores: {
           "11": [{ legacy_total_score: 5_000_000, mods: ["HD", "CL"], pp: 250.5, ended_at: "2024-01-02T03:04:05Z" }],
@@ -444,7 +446,7 @@ describe("checks", () => {
     }
   });
 
-  it("a check asking for ten maps finishes over several ticks before the next one starts", async () => {
+  it("checks run back to back in a tick while osu! has room", async () => {
     const first = await published(7);
     const other = await published(8);
     await env.DB.prepare("UPDATE checks SET queued_at = queued_at - 10 WHERE submission_id = ?").bind(first.id).run();
@@ -453,18 +455,10 @@ describe("checks", () => {
     try {
       const wanted = scoresWanted(maps);
       const run = checker((body) => ((body.submission as { id: string }).id === other.id ? passed : wanted(body)));
-      for (let tick = 1; tick <= maps.length; tick++) {
-        expect(await statusOf(first.id)).toBe("unverified");
-        await later();
-        await runChecks(run.env, nowS() + 60 * tick);
-      }
-      expect(await statusOf(other.id)).toBe("unverified");
-      await runChecks(run.env, nowS() + 60 * (maps.length + 1));
+      await runChecks(run.env, nowS());
+      expect(await statusOf(first.id)).toBe("verified");
       expect(await statusOf(other.id)).toBe("verified");
       expect(osu.apiCalls().map((call) => Number(call.url.pathname.split("/")[4]))).toEqual(maps);
-      const complete = run.calls.filter((call) => Object.keys(((call.facts ?? {}) as { scores?: object }).scores ?? {}).length === maps.length);
-      expect(complete).toHaveLength(1);
-      expect(await statusOf(first.id)).toBe("verified");
     } finally {
       osu.restore();
     }
@@ -488,9 +482,16 @@ describe("checks", () => {
     const other = await published(8);
     await env.DB.prepare("UPDATE checks SET queued_at = queued_at - 10 WHERE submission_id = ?").bind(first.id).run();
     const user = { id: 7, username: "Synthetic", statistics: { pp: 1000, global_rank: 12345, hit_accuracy: 98.1 } };
-    const osu = fakeOsu((url) =>
-      url.pathname === "/api/v2/users/7/osu" ? Response.json(user) : url.pathname === "/api/v2/users/7/scores/best" ? Response.json([]) : undefined,
-    );
+    let down = true;
+    const osu = fakeOsu((url) => {
+      if (url.pathname === "/api/v2/users/7/osu") {
+        return Response.json(user);
+      }
+      if (url.pathname === "/api/v2/users/7/scores/best") {
+        return down ? new Response("oops", { status: 500 }) : Response.json([]);
+      }
+      return undefined;
+    });
     try {
       const run = checker((body) => {
         if ((body.submission as { id: string }).id === other.id) {
@@ -500,10 +501,14 @@ describe("checks", () => {
         return known.user && known.best ? passed : { need: { user: !known.user, beatmap_ids: [], best: !known.best } };
       });
       await runChecks(run.env, nowS() + 60);
-      await later();
-      await runChecks(run.env, nowS() + 120);
-      expect(await statusOf(first.id)).toBe("verified");
+      expect(await statusOf(first.id)).toBe("unverified");
       expect(await statusOf(other.id)).toBe("unverified");
+      down = false;
+      const before = run.calls.length;
+      await runChecks(run.env, nowS() + 120);
+      expect((run.calls[before].submission as { id: string }).id).toBe(first.id);
+      expect(await statusOf(first.id)).toBe("verified");
+      expect(await statusOf(other.id)).toBe("verified");
     } finally {
       osu.restore();
     }
@@ -544,5 +549,28 @@ describe("checks", () => {
     } finally {
       osu.restore();
     }
+  });
+
+  it("a checker that asks for more than ten maps' scores counts as a failed attempt", async () => {
+    const { id } = await published();
+    const osu = fakeOsu(() => undefined);
+    try {
+      const run = checker(scoresWanted(Array.from({ length: 11 }, (_, index) => 30 + index)));
+      await runChecks(run.env, nowS());
+      expect(await checkOf(id)).toMatchObject({ verdict: null, attempts: 1 });
+      expect(osu.apiCalls()).toHaveLength(0);
+    } finally {
+      osu.restore();
+    }
+  });
+
+  it("a cron tick stops after three checks so it ends long before the next one", async () => {
+    const ids = [];
+    for (const osuId of [7, 8, 9, 10]) {
+      ids.push((await published(osuId)).id);
+    }
+    await runChecks(env, nowS());
+    const statuses = await Promise.all(ids.map((id) => statusOf(id)));
+    expect(statuses.filter((status) => status === "verified")).toHaveLength(3);
   });
 });

@@ -15,6 +15,7 @@ describe("limits", () => {
   it("reads the rate and the daily ceilings", () => {
     expect(limits(env("60", "60000", "5000", "10"))).toEqual({ rate: 60, ceiling: 60000, accountCeiling: 5000, inline: 10 });
     expect(limits(env("60", "60000", "5000", "0")).inline).toBe(0);
+    expect(limits(env("17", "60000", "5000", "10")).rate).toBe(17);
   });
 
   it("refuses to run without valid limits", () => {
@@ -24,6 +25,7 @@ describe("limits", () => {
       ["abc", "60000", "5000"],
       ["61", "60000", "5000"],
       ["5", "60000", "5000"],
+      ["16", "60000", "5000"],
       ["60", "0", "5000"],
       ["60", "60000", undefined],
       ["60", "60000", "0"],

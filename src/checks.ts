@@ -1,4 +1,5 @@
 import type { Env } from "./env";
+import { type Gathered, type MapFacts, type Read, factsOf, fieldsOf, gatherBest, gatherScores, mapFacts, parsed, playerOf } from "./facts";
 import { LANE, gateOf } from "./gate";
 import { lookUp } from "./maps";
 import { loadScan } from "./submissions";
@@ -7,45 +8,6 @@ const MAX_ATTEMPTS = 5;
 const MAP_BATCH = 50;
 const MAX_NOTES = 100;
 const MAX_DETAIL = 200;
-const BEST_PAGE = 100;
-const SCORES_VERSION = "20240529";
-
-export interface OsuUser {
-  pp: number;
-  global_rank: number | null;
-  hit_accuracy: number;
-}
-
-export interface MapFacts {
-  status: string;
-  ranked_date: string | null;
-  max_combo: number | null;
-  checksum: string | null;
-  objects: number | null;
-}
-
-export interface BestScore {
-  beatmap_id: number;
-  pp: number;
-}
-
-export interface OnlineScore {
-  legacy_total_score: number;
-  mods: string[];
-  pp: number | null;
-  ended_at: string | null;
-}
-
-interface Facts {
-  user?: OsuUser | null;
-  maps?: Record<string, MapFacts | null>;
-  best?: BestScore[] | null;
-  scores?: Record<string, OnlineScore[] | null>;
-}
-
-interface Gathered extends Omit<Facts, "maps"> {
-  firstPage?: BestScore[];
-}
 
 interface Note {
   code: string;
@@ -69,72 +31,6 @@ interface Waiting {
   made_at: number;
   app: string;
   formula: string;
-}
-
-type Fields = Record<string, unknown>;
-
-function fieldsOf(value: unknown): Fields | null {
-  return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Fields) : null;
-}
-
-function parsed(text: string): Fields | null {
-  try {
-    return fieldsOf(JSON.parse(text));
-  } catch {
-    return null;
-  }
-}
-
-function numberOrNull(value: unknown): number | null {
-  return typeof value === "number" && Number.isFinite(value) ? value : null;
-}
-
-export function mapFacts(body: string): MapFacts | null {
-  const map = parsed(body);
-  if (!map || typeof map.status !== "string") {
-    return null;
-  }
-  const counts = [map.count_circles, map.count_sliders, map.count_spinners];
-  const ranked = fieldsOf(map.beatmapset)?.ranked_date;
-  return {
-    status: map.status,
-    ranked_date: typeof ranked === "string" ? ranked : null,
-    max_combo: numberOrNull(map.max_combo),
-    checksum: typeof map.checksum === "string" ? map.checksum : null,
-    objects: counts.every((count) => Number.isInteger(count)) ? (counts as number[]).reduce((total, count) => total + count, 0) : null,
-  };
-}
-
-export function userFacts(body: string): OsuUser | null {
-  const statistics = fieldsOf(parsed(body)?.statistics);
-  const pp = numberOrNull(statistics?.pp);
-  const accuracy = numberOrNull(statistics?.hit_accuracy);
-  if (!statistics || pp === null || accuracy === null) {
-    return null;
-  }
-  return { pp, global_rank: numberOrNull(statistics.global_rank), hit_accuracy: accuracy };
-}
-
-export function scoresOf(body: string): OnlineScore[] | null {
-  const scores = parsed(body)?.scores;
-  if (!Array.isArray(scores)) {
-    return null;
-  }
-  return scores.flatMap((value) => {
-    const score = fieldsOf(value);
-    if (!score) {
-      return [];
-    }
-    const mods = Array.isArray(score.mods) ? score.mods.map((mod) => fieldsOf(mod)?.acronym) : [];
-    return [
-      {
-        legacy_total_score: numberOrNull(score.legacy_total_score) ?? 0,
-        mods: mods.filter((acronym) => typeof acronym === "string"),
-        pp: numberOrNull(score.pp),
-        ended_at: typeof score.ended_at === "string" ? score.ended_at : null,
-      },
-    ];
-  });
 }
 
 function idsOk(value: unknown): value is number[] {
@@ -181,80 +77,6 @@ async function ask(env: Env, body: unknown): Promise<Answer | null> {
   } catch {
     return null;
   }
-}
-
-async function playerOf(env: Env, osuId: number): Promise<OsuUser | null | undefined> {
-  const answer = await gateOf(env).lane(`/users/${osuId}/osu?key=id`);
-  if (answer.kind !== "ok") {
-    return undefined;
-  }
-  if (answer.status === 404) {
-    return null;
-  }
-  return answer.status === 200 ? (userFacts(answer.body) ?? undefined) : undefined;
-}
-
-function pageOf(body: string): { plays: BestScore[]; size: number } | null {
-  let scores: unknown;
-  try {
-    scores = JSON.parse(body);
-  } catch {
-    return null;
-  }
-  if (!Array.isArray(scores)) {
-    return null;
-  }
-  const plays = scores.flatMap((score) => {
-    const fields = fieldsOf(score);
-    const id = fieldsOf(fields?.beatmap)?.id;
-    return typeof fields?.pp === "number" && Number.isFinite(fields.pp) && Number.isInteger(id) ? [{ beatmap_id: id as number, pp: fields.pp }] : [];
-  });
-  return { plays, size: scores.length };
-}
-
-async function pageAt(env: Env, osuId: number, offset: number): Promise<{ plays: BestScore[]; size: number } | null | undefined> {
-  const answer = await gateOf(env).lane(`/users/${osuId}/scores/best?mode=osu&limit=${BEST_PAGE}&offset=${offset}`);
-  if (answer.kind !== "ok" || (answer.status !== 200 && answer.status !== 404)) {
-    return undefined;
-  }
-  return answer.status === 404 ? null : (pageOf(answer.body) ?? undefined);
-}
-
-async function gatherBest(env: Env, osuId: number, gathered: Gathered): Promise<boolean> {
-  if (gathered.firstPage === undefined) {
-    const first = await pageAt(env, osuId, 0);
-    if (first === undefined) {
-      return false;
-    }
-    if (first === null || first.size < BEST_PAGE) {
-      gathered.best = first?.plays ?? null;
-      return true;
-    }
-    gathered.firstPage = first.plays;
-  }
-  const second = await pageAt(env, osuId, BEST_PAGE);
-  if (second === undefined) {
-    return false;
-  }
-  gathered.best = second === null ? null : [...gathered.firstPage, ...second.plays];
-  delete gathered.firstPage;
-  return true;
-}
-
-async function gatherScores(env: Env, osuId: number, ids: number[], gathered: Gathered): Promise<boolean> {
-  const scores = (gathered.scores ??= {});
-  for (const id of ids.filter((wanted) => !Object.hasOwn(scores, String(wanted)))) {
-    const answer = await gateOf(env).lane(`/beatmaps/${id}/scores/users/${osuId}/all?ruleset=osu`, SCORES_VERSION);
-    if (answer.kind !== "ok" || (answer.status !== 200 && answer.status !== 404)) {
-      return false;
-    }
-    scores[String(id)] = answer.status === 404 ? null : scoresOf(answer.body);
-  }
-  return true;
-}
-
-function factsOf({ firstPage, ...facts }: Gathered): Facts {
-  return facts;
 }
 
 async function mapsOf(env: Env, ids: number[], nowS: number): Promise<{ maps: Record<string, MapFacts | null>; pending: number[] }> {
@@ -312,9 +134,12 @@ async function failed(env: Env, waiting: Waiting, nowS: number): Promise<void> {
 }
 
 async function wait(env: Env, waiting: Waiting, nowS: number, gathered: Gathered): Promise<void> {
-  await env.DB.prepare("UPDATE checks SET queued_at = ?, facts = ? WHERE submission_id = ?")
-    .bind(nowS, JSON.stringify(gathered), waiting.submission_id)
-    .run();
+  const facts = JSON.stringify(gathered);
+  const statement =
+    facts === (waiting.facts ?? "{}")
+      ? env.DB.prepare("UPDATE checks SET queued_at = ? WHERE submission_id = ?").bind(nowS, waiting.submission_id)
+      : env.DB.prepare("UPDATE checks SET facts = ? WHERE submission_id = ?").bind(facts, waiting.submission_id);
+  await statement.run();
 }
 
 async function finish(env: Env, waiting: Waiting, answer: Verdict, nowS: number): Promise<void> {
@@ -344,6 +169,7 @@ export async function runChecks(env: Env, nowS: number): Promise<void> {
     formula: waiting.formula,
     scan,
   };
+  const read: Read = (path, version) => gateOf(env).lane(path, version);
   const gathered: Gathered = waiting.facts === null ? {} : JSON.parse(waiting.facts);
   const known = factsOf(gathered);
   const first = await ask(env, Object.keys(known).length > 0 ? { submission, facts: known } : { submission });
@@ -354,16 +180,16 @@ export async function runChecks(env: Env, nowS: number): Promise<void> {
     return finish(env, waiting, first, nowS);
   }
   if (first.need.user) {
-    const user = await playerOf(env, waiting.osu_id);
+    const user = await playerOf(read, waiting.osu_id);
     if (user === undefined) {
       return wait(env, waiting, nowS, gathered);
     }
     gathered.user = user;
   }
-  if (first.need.best && !(await gatherBest(env, waiting.osu_id, gathered))) {
+  if (first.need.best && !(await gatherBest(read, waiting.osu_id, gathered))) {
     return wait(env, waiting, nowS, gathered);
   }
-  if (first.need.scores.length > 0 && !(await gatherScores(env, waiting.osu_id, first.need.scores, gathered))) {
+  if (first.need.scores.length > 0 && !(await gatherScores(read, waiting.osu_id, first.need.scores, gathered))) {
     return wait(env, waiting, nowS, gathered);
   }
   const facts = factsOf(gathered);

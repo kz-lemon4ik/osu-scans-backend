@@ -8,8 +8,9 @@ import {
   waitOnExecutionContext,
 } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import { mapFacts, runChecks, scoresOf, userFacts } from "../src/checks";
+import { runChecks } from "../src/checks";
 import type { Env } from "../src/env";
+import { mapFacts, scoresOf, userFacts } from "../src/facts";
 import { type OsuGate, gateOf } from "../src/gate";
 import worker from "../src/index";
 import { bearer, fakeOsu, scanOf } from "./helpers";
@@ -431,9 +432,11 @@ describe("checks", () => {
           ],
         },
       });
-      expect(osu.apiCalls().map((call) => [call.url.pathname, call.url.searchParams.get("ruleset"), call.version])).toEqual([
-        ["/api/v2/beatmaps/11/scores/users/7/all", "osu", "20240529"],
-        ["/api/v2/beatmaps/12/scores/users/7/all", "osu", "20240529"],
+      expect(
+        osu.apiCalls().map((call) => [call.url.pathname, call.url.searchParams.get("legacy_only"), call.url.searchParams.get("ruleset"), call.version]),
+      ).toEqual([
+        ["/api/v2/beatmaps/11/scores/users/7/all", "1", "osu", "20240529"],
+        ["/api/v2/beatmaps/12/scores/users/7/all", "1", "osu", "20240529"],
       ]);
       expect(await statusOf(id)).toBe("verified");
     } finally {
@@ -441,7 +444,7 @@ describe("checks", () => {
     }
   });
 
-  it("a check asking for ten maps finishes over several ticks", async () => {
+  it("a check asking for ten maps finishes over several ticks before the next one starts", async () => {
     const first = await published(7);
     const other = await published(8);
     await env.DB.prepare("UPDATE checks SET queued_at = queued_at - 10 WHERE submission_id = ?").bind(first.id).run();
@@ -450,15 +453,14 @@ describe("checks", () => {
     try {
       const wanted = scoresWanted(maps);
       const run = checker((body) => ((body.submission as { id: string }).id === other.id ? passed : wanted(body)));
-      await runChecks(run.env, nowS() + 60);
-      await later();
-      await runChecks(run.env, nowS() + 120);
-      expect(await statusOf(other.id)).toBe("verified");
-      for (let tick = 2; tick <= maps.length; tick++) {
+      for (let tick = 1; tick <= maps.length; tick++) {
         expect(await statusOf(first.id)).toBe("unverified");
         await later();
-        await runChecks(run.env, nowS() + 60 * (tick + 1));
+        await runChecks(run.env, nowS() + 60 * tick);
       }
+      expect(await statusOf(other.id)).toBe("unverified");
+      await runChecks(run.env, nowS() + 60 * (maps.length + 1));
+      expect(await statusOf(other.id)).toBe("verified");
       expect(osu.apiCalls().map((call) => Number(call.url.pathname.split("/")[4]))).toEqual(maps);
       const complete = run.calls.filter((call) => Object.keys(((call.facts ?? {}) as { scores?: object }).scores ?? {}).length === maps.length);
       expect(complete).toHaveLength(1);
@@ -475,6 +477,69 @@ describe("checks", () => {
       const run = checker(scoresWanted([13]));
       await runChecks(run.env, nowS());
       expect(run.calls.at(-1)?.facts).toEqual({ scores: { "13": null } });
+      expect(await statusOf(id)).toBe("verified");
+    } finally {
+      osu.restore();
+    }
+  });
+
+  it("a check that gathers a fact keeps its place at the head of the queue", async () => {
+    const first = await published(7);
+    const other = await published(8);
+    await env.DB.prepare("UPDATE checks SET queued_at = queued_at - 10 WHERE submission_id = ?").bind(first.id).run();
+    const user = { id: 7, username: "Synthetic", statistics: { pp: 1000, global_rank: 12345, hit_accuracy: 98.1 } };
+    const osu = fakeOsu((url) =>
+      url.pathname === "/api/v2/users/7/osu" ? Response.json(user) : url.pathname === "/api/v2/users/7/scores/best" ? Response.json([]) : undefined,
+    );
+    try {
+      const run = checker((body) => {
+        if ((body.submission as { id: string }).id === other.id) {
+          return passed;
+        }
+        const known = (body.facts ?? {}) as { user?: unknown; best?: unknown };
+        return known.user && known.best ? passed : { need: { user: !known.user, beatmap_ids: [], best: !known.best } };
+      });
+      await runChecks(run.env, nowS() + 60);
+      await later();
+      await runChecks(run.env, nowS() + 120);
+      expect(await statusOf(first.id)).toBe("verified");
+      expect(await statusOf(other.id)).toBe("unverified");
+    } finally {
+      osu.restore();
+    }
+  });
+
+  it("a check starts from the answers the gate still holds from the player's scan", async () => {
+    const user = { id: 7, username: "Synthetic", statistics: { pp: 1000, global_rank: 12345, hit_accuracy: 98.1 } };
+    const page = (count: number, start: number) =>
+      Array.from({ length: count }, (_, index) => ({ id: start + index, pp: 300 - (start + index) / 10, beatmap: { id: 5000 + start + index } }));
+    const osu = fakeOsu((url) => {
+      if (url.pathname === "/api/v2/users/7/osu") {
+        return Response.json(user);
+      }
+      if (url.pathname === "/api/v2/users/7/scores/best") {
+        return Response.json(url.searchParams.get("offset") === "0" ? page(100, 0) : page(20, 100));
+      }
+      return undefined;
+    });
+    try {
+      const headers = await bearer(7);
+      for (const path of [
+        "/api/v1/osu/users/7/osu?key=id",
+        "/api/v1/osu/users/7/scores/best?mode=osu&limit=100&offset=0",
+        "/api/v1/osu/users/7/scores/best?mode=osu&limit=100&offset=100",
+      ]) {
+        expect((await SELF.fetch(`https://api.test${path}`, { headers })).status, path).toBe(200);
+      }
+      const { id } = await published();
+      const scanned = osu.apiCalls().length;
+      await later();
+      const run = checker((body) => (body.facts ? passed : { need: { user: true, beatmap_ids: [], best: true } }));
+      await runChecks(run.env, nowS());
+      expect(run.calls).toHaveLength(1);
+      expect(run.calls[0].facts).toMatchObject({ user: { pp: 1000, global_rank: 12345, hit_accuracy: 98.1 } });
+      expect((run.calls[0].facts as { best: unknown[] }).best).toHaveLength(120);
+      expect(osu.apiCalls()).toHaveLength(scanned);
       expect(await statusOf(id)).toBe("verified");
     } finally {
       osu.restore();

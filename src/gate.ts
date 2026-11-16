@@ -334,6 +334,11 @@ export class OsuGate extends DurableObject<Env> {
     return this.fetchCached(path, version, token, now);
   }
 
+  async peek(path: string): Promise<GateAnswer> {
+    this.purgeCache(Date.now());
+    return this.cached(path) ?? { kind: "unavailable" };
+  }
+
   private cached(path: string): GateAnswer | undefined {
     const row = this.ctx.storage.sql
       .exec<{ status: number; body: string }>("SELECT status, body FROM cache WHERE path = ?", path)

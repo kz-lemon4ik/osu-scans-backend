@@ -1,5 +1,7 @@
 import { accountOf, bearerOf, randomToken, sha256Hex } from "./auth";
 import type { Env } from "./env";
+import { snapshot } from "./facts";
+import { gateOf } from "./gate";
 import { readLimited } from "./maps";
 
 const MAX_BODY = 2 * 1024 * 1024;
@@ -281,11 +283,13 @@ export async function setVisibility(
       await env.DB.prepare("UPDATE submissions SET visibility = 'private' WHERE id = ? RETURNING id, visibility, status").bind(id).first<Answer>(),
     );
   }
+  const known = await snapshot((path) => gateOf(env).peek(path), osuId);
+  const facts = Object.keys(known).length > 0 ? JSON.stringify(known) : null;
   const [published] = await env.DB.batch<Answer>([
     env.DB.prepare("UPDATE submissions SET visibility = 'public', published_at = ? WHERE id = ? RETURNING id, visibility, status").bind(nowS, id),
     env.DB.prepare(
-      "INSERT INTO checks (submission_id, queued_at) SELECT ?, ? WHERE EXISTS (SELECT 1 FROM submissions WHERE id = ? AND visibility = 'public') ON CONFLICT(submission_id) DO NOTHING",
-    ).bind(id, nowS, id),
+      "INSERT INTO checks (submission_id, queued_at, facts) SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM submissions WHERE id = ? AND visibility = 'public') ON CONFLICT(submission_id) DO NOTHING",
+    ).bind(id, nowS, facts, id),
   ]);
   return json(published.results[0] ?? null);
 }

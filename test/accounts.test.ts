@@ -66,6 +66,18 @@ describe("accounts", () => {
     expect(more.status).toBe(200);
   });
 
+  it("an account over its daily count cannot keep its queue alive by asking again", async () => {
+    osu = fakeOsu(() => new Response("down", { status: 500 }));
+    const heavy = await bearer(1);
+    expect((await maps(heavy)).status).toBe(200);
+    for (let i = 1; i < Number(env.ACCOUNT_CEILING); i++) {
+      await player(heavy);
+    }
+    const again = await maps(heavy);
+    expect(again.status).toBe(503);
+    expect(await again.json()).toEqual({ error: "busy_today" });
+  });
+
   it("a scan whose queue is full is not charged for maps that cannot join it yet", async () => {
     osu = fakeOsu(() => new Response("down", { status: 500 }));
     const heavy = await bearer(1);

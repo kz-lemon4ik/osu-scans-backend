@@ -14,7 +14,8 @@ import { mapFacts, scoresOf, userFacts } from "../src/facts";
 import { type OsuGate, gateOf } from "../src/gate";
 import worker from "../src/index";
 import { DAILY } from "../src/sweep";
-import { bearer, fakeOsu, relay, scanOf } from "./helpers";
+import { CSPROJ_URL, FORMULA } from "../src/formula";
+import { bearer, csproj, fakeOsu, relay, scanOf } from "./helpers";
 
 const nowS = () => Math.floor(Date.now() / 1000);
 const passed = { verdict: "passed", notes: [] };
@@ -681,10 +682,12 @@ describe("checks", () => {
   it("the daily cron reports stalled checks", async () => {
     const { id } = await published();
     await env.DB.prepare("UPDATE submissions SET published_at = ? WHERE id = ?").bind(nowS() - 7 * 3600, id).run();
+    const github = fakeOsu((url) => (url.href === CSPROJ_URL ? new Response(csproj(FORMULA)) : undefined));
     const run = relay();
     const ctx = createExecutionContext();
     await worker.scheduled(createScheduledController({ cron: DAILY }), run.env, ctx);
     await waitOnExecutionContext(ctx);
+    github.restore();
     expect(run.texts).toHaveLength(1);
   });
 

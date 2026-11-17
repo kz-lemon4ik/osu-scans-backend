@@ -118,3 +118,15 @@ export function relay(ok = true) {
   } as unknown as Fetcher;
   return { texts, env: { ...env, TGBOT: fetcher } as Env };
 }
+
+export function csproj(version: string): string {
+  return [
+    '<Project Sdk="Microsoft.NET.Sdk">',
+    "    <ItemGroup>",
+    `        <PackageReference Include="ppy.osu.Game" Version="${version}" />`,
+    `        <PackageReference Include="ppy.osu.Game.Rulesets.Mania" Version="${version}" />`,
+    `        <PackageReference Include="ppy.osu.Game.Rulesets.Osu" Version="${version}" />`,
+    "    </ItemGroup>",
+    "</Project>",
+  ].join("\n");
+}

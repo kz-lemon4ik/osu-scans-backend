@@ -7,6 +7,7 @@ import { reportStalled, runChecks } from "./checks";
 import { attach, serve } from "./replays";
 import { listOwn, removeOwn, setVisibility, submit } from "./submissions";
 import { one, ownForSite, pageOf, player, table } from "./hall";
+import { checkFormula } from "./formula";
 import { DAILY, sweep } from "./sweep";
 
 export { OsuGate } from "./gate";
@@ -226,6 +227,8 @@ export default {
 
   async scheduled(controller, env, ctx): Promise<void> {
     const nowS = Math.floor(Date.now() / 1000);
-    ctx.waitUntil(controller.cron === DAILY ? Promise.all([sweep(env, nowS), reportStalled(env, nowS)]) : runChecks(env, nowS));
+    ctx.waitUntil(
+      controller.cron === DAILY ? Promise.all([sweep(env, nowS), reportStalled(env, nowS), checkFormula(env, nowS)]) : runChecks(env, nowS),
+    );
   },
 } satisfies ExportedHandler<Env>;

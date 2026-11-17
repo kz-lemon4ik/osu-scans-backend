@@ -1,18 +1,16 @@
 import type { Env } from "./env";
 import { chunked } from "./gate";
 import { LOGIN_TTL_S } from "./login";
+import { removeObjects } from "./objects";
+import { erase } from "./submissions";
 
 export const DAILY = "17 4 * * *";
 const SETTLE_S = 3600;
-const KEYS_PER_DELETE = 1000;
+const HOUR_S = 3600;
 const VALUES_PER_QUERY = 90;
 const LIST_LIMIT = 1000;
-
-export async function removeObjects(env: Env, keys: string[]): Promise<void> {
-  for (const part of chunked(keys, KEYS_PER_DELETE)) {
-    await env.SUBMISSIONS.delete(part);
-  }
-}
+const PRIVATE_KEPT = 20;
+const ERASED_PER_RUN = 500;
 
 async function present(env: Env, sql: string, values: string[]): Promise<Set<string>> {
   const found = new Set<string>();
@@ -41,11 +39,24 @@ async function strays(env: Env, prefix: string, beforeS: number, known: (keys: s
   } while (cursor);
 }
 
+async function trimPrivate(env: Env): Promise<void> {
+  const { results } = await env.DB.prepare(
+    "SELECT id, osu_id FROM (SELECT id, osu_id, ROW_NUMBER() OVER (PARTITION BY osu_id ORDER BY created_at DESC, id DESC) AS place FROM submissions WHERE visibility = 'private') WHERE place > ? LIMIT ?",
+  )
+    .bind(PRIVATE_KEPT, ERASED_PER_RUN)
+    .all<{ id: string; osu_id: number }>();
+  for (const { id, osu_id } of results) {
+    await erase(env, id, osu_id);
+  }
+}
+
 export async function sweep(env: Env, nowS: number): Promise<void> {
   await env.DB.batch([
     env.DB.prepare("DELETE FROM sessions WHERE expires_at <= ?").bind(nowS),
     env.DB.prepare("DELETE FROM logins WHERE created_at <= ?").bind(nowS - LOGIN_TTL_S),
+    env.DB.prepare("DELETE FROM submission_log WHERE at <= ?").bind(nowS - HOUR_S),
   ]);
+  await trimPrivate(env);
   const beforeS = nowS - SETTLE_S;
   const { results } = await env.DB.prepare(
     "DELETE FROM replays WHERE created_at < ? AND NOT EXISTS (SELECT 1 FROM submission_replays l WHERE l.sha256 = replays.sha256) RETURNING object_key",

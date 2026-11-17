@@ -591,7 +591,7 @@ describe("checks", () => {
     await runChecks(flagging.env, nowS());
     expect((await SELF.fetch(`https://api.test/api/v1/submissions/${first.id}`, { method: "DELETE", headers: first.headers })).status).toBe(204);
     expect(await env.DB.prepare("SELECT flagged FROM account_flags WHERE osu_id = 7").first()).toEqual({ flagged: 1 });
-    await env.DB.prepare("UPDATE submission_clock SET last_at = last_at - 7200").run();
+    await env.DB.prepare("UPDATE submission_log SET at = at - 7200").run();
     const second = await published(7);
     const run = checker(() => passed);
     await runChecks(run.env, nowS() + 60);

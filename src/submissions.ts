@@ -9,6 +9,7 @@ import { keyOf } from "./scans";
 
 const MAX_BODY = 2 * 1024 * 1024;
 const HOUR_S = 3600;
+const PER_HOUR = 5;
 const DAY_S = 86_400;
 const MAX_ROWS = 20_000;
 const ID_BYTES = 16;
@@ -157,12 +158,15 @@ async function sameScan(db: D1Database, osuId: number, hash: string): Promise<An
 }
 
 async function waitOf(db: D1Database, osuId: number, nowS: number): Promise<number> {
-  const clock = await db.prepare("SELECT last_at FROM submission_clock WHERE osu_id = ?").bind(osuId).first<{ last_at: number }>();
-  return clock ? Math.max(0, HOUR_S - (nowS - clock.last_at)) : 0;
+  const oldest = await db
+    .prepare("SELECT at FROM submission_log WHERE osu_id = ? AND at > ? ORDER BY at DESC LIMIT 1 OFFSET ?")
+    .bind(osuId, nowS - HOUR_S, PER_HOUR - 1)
+    .first<{ at: number }>();
+  return oldest ? Math.max(0, HOUR_S - (nowS - oldest.at)) : 0;
 }
 
 function tooSoon(wait: number): Response {
-  return json({ error: "one_per_hour", retry_after: Math.max(1, wait) }, 429);
+  return json({ error: "hourly_limit", retry_after: Math.max(1, wait) }, 429);
 }
 
 export async function submit(request: Request, env: Env, nowS: number, ctx: ExecutionContext): Promise<Response> {
@@ -195,7 +199,7 @@ export async function submit(request: Request, env: Env, nowS: number, ctx: Exec
   await countPut(env, nowS);
   const inserted = await env.DB.batch([
     env.DB.prepare(
-      "INSERT INTO submissions (id, osu_id, created_at, made_at, visibility, status, current_pp, potential_pp, lost_pp, global_rank, lost_total, lost_ranked, app, formula, data_hash, size) SELECT ?, ?, ?, ?, 'private', 'unverified', ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM submission_clock WHERE osu_id = ? AND last_at > ?)",
+      "INSERT INTO submissions (id, osu_id, created_at, made_at, visibility, status, current_pp, potential_pp, lost_pp, global_rank, lost_total, lost_ranked, app, formula, data_hash, size) SELECT ?, ?, ?, ?, 'private', 'unverified', ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM submission_log WHERE osu_id = ? AND at > ?) < ?",
     ).bind(
       id,
       osuId,
@@ -213,10 +217,9 @@ export async function submit(request: Request, env: Env, nowS: number, ctx: Exec
       packed.byteLength,
       osuId,
       nowS - HOUR_S,
+      PER_HOUR,
     ),
-    env.DB.prepare(
-      "INSERT INTO submission_clock (osu_id, last_at) SELECT ?, ? WHERE EXISTS (SELECT 1 FROM submissions WHERE id = ?) ON CONFLICT(osu_id) DO UPDATE SET last_at = excluded.last_at",
-    ).bind(osuId, nowS, id),
+    env.DB.prepare("INSERT INTO submission_log (osu_id, at) SELECT ?, ? WHERE EXISTS (SELECT 1 FROM submissions WHERE id = ?)").bind(osuId, nowS, id),
   ])
     .then(([row]) => row.meta.changes > 0)
     .catch(async (error: unknown) => {
@@ -300,6 +303,11 @@ export async function removeOwn(request: Request, env: Env, nowS: number, id: st
   if (!hidden) {
     return json({ error: "not_found" }, 404);
   }
+  await erase(env, id, osuId);
+  return new Response(null, { status: 204 });
+}
+
+export async function erase(env: Env, id: string, osuId: number): Promise<void> {
   await env.SUBMISSIONS.delete(keyOf(id));
   const [, unlinked] = await env.DB.batch<{ sha256: string }>([
     env.DB.prepare("DELETE FROM checks WHERE submission_id = ?").bind(id),
@@ -310,5 +318,4 @@ export async function removeOwn(request: Request, env: Env, nowS: number, id: st
     env,
     unlinked.results.map((result) => result.sha256),
   );
-  return new Response(null, { status: 204 });
 }

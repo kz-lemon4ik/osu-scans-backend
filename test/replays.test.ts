@@ -15,7 +15,7 @@ interface Sent {
 
 async function submitted(osuId = 7, overrides: Record<string, unknown> = {}): Promise<Sent> {
   await saveAccount(env.DB, { id: osuId, username: "Synthetic", previous_usernames: [] }, Math.floor(Date.now() / 1000));
-  await env.DB.prepare("UPDATE submission_clock SET last_at = last_at - 7200 WHERE osu_id = ?").bind(osuId).run();
+  await env.DB.prepare("UPDATE submission_log SET at = at - 7200 WHERE osu_id = ?").bind(osuId).run();
   const headers = await bearer(osuId);
   const response = await SELF.fetch("https://api.test/api/v1/submissions", {
     method: "POST",

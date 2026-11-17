@@ -77,30 +77,43 @@ describe("submissions", () => {
     expect(await stored()).toBe(0);
   });
 
-  it("takes one new scan an hour per account", async () => {
+  it("takes up to five new scans an hour per account", async () => {
     const headers = await bearer(7);
-    expect((await submit(headers, sent(scanOf(7)))).status).toBe(201);
-    const second = await submit(headers, sent(scanOf(7, { made_at: 1_790_000_100 })));
-    expect(second.status).toBe(429);
-    const body = await second.json<{ error: string; retry_after: number }>();
-    expect(body.error).toBe("one_per_hour");
+    for (let made = 0; made < 5; made++) {
+      expect((await submit(headers, sent(scanOf(7, { made_at: 1_790_000_000 + made })))).status).toBe(201);
+    }
+    const sixth = await submit(headers, sent(scanOf(7, { made_at: 1_790_000_100 })));
+    expect(sixth.status).toBe(429);
+    const body = await sixth.json<{ error: string; retry_after: number }>();
+    expect(body.error).toBe("hourly_limit");
     expect(body.retry_after).toBeGreaterThan(3500);
     expect(body.retry_after).toBeLessThanOrEqual(3600);
     expect((await submit(await bearer(8), sent(scanOf(8)))).status).toBe(201);
-    expect((await submit(headers, sent(scanOf(7)))).status).toBe(200);
-    await env.DB.prepare("UPDATE submissions SET created_at = created_at - 3601 WHERE osu_id = 7").run();
-    await env.DB.prepare("UPDATE submission_clock SET last_at = last_at - 3601 WHERE osu_id = 7").run();
+    expect((await submit(headers, sent(scanOf(7, { made_at: 1_790_000_000 })))).status).toBe(200);
+    await env.DB.prepare("UPDATE submission_log SET at = at - 3601 WHERE rowid = (SELECT MIN(rowid) FROM submission_log WHERE osu_id = 7)").run();
     expect((await submit(headers, sent(scanOf(7, { made_at: 1_790_000_100 })))).status).toBe(201);
+    expect((await submit(headers, sent(scanOf(7, { made_at: 1_790_000_200 })))).status).toBe(429);
   });
 
-  it("lets only one of several scans sent at once through", async () => {
+  it("a deleted scan keeps its place in the hourly limit", async () => {
+    const headers = await bearer(7);
+    const ids: string[] = [];
+    for (let made = 0; made < 5; made++) {
+      const answer = await submit(headers, sent(scanOf(7, { made_at: 1_790_000_000 + made })));
+      ids.push((await answer.json<{ id: string }>()).id);
+    }
+    expect((await remove(headers, ids[0])).status).toBe(204);
+    expect((await submit(headers, sent(scanOf(7, { made_at: 1_790_000_100 })))).status).toBe(429);
+  });
+
+  it("lets only five of several scans sent at once through", async () => {
     const headers = await bearer(7);
     const answers = await Promise.all(
-      [1_790_000_000, 1_790_000_100, 1_790_000_200].map((made) => submit(headers, sent(scanOf(7, { made_at: made })))),
+      [0, 1, 2, 3, 4, 5, 6].map((made) => submit(headers, sent(scanOf(7, { made_at: 1_790_000_000 + made * 100 })))),
     );
-    expect(answers.map((answer) => answer.status).sort()).toEqual([201, 429, 429]);
-    expect(await rows()).toBe(1);
-    expect(await stored()).toBe(1);
+    expect(answers.map((answer) => answer.status).sort()).toEqual([201, 201, 201, 201, 201, 429, 429]);
+    expect(await rows()).toBe(5);
+    expect(await stored()).toBe(5);
   });
 
   it("rejects bad or huge bodies", async () => {
@@ -207,7 +220,7 @@ describe("owner actions", () => {
     const owner = await bearer(7);
     const older = await created(owner, scanOf(7));
     await env.DB.prepare("UPDATE submissions SET created_at = created_at - 7200").run();
-    await env.DB.prepare("UPDATE submission_clock SET last_at = last_at - 7200").run();
+    await env.DB.prepare("UPDATE submission_log SET at = at - 7200").run();
     const newer = await created(owner, scanOf(7, { made_at: 1_790_000_100, potential: null }));
     await act(owner, older, "publish");
     const response = await SELF.fetch("https://api.test/api/v1/submissions", { headers: owner });
@@ -334,15 +347,5 @@ describe("submission safety", () => {
     expect((await remove(owner, id)).status).toBe(204);
     expect(await rows()).toBe(0);
     expect(await stored()).toBe(0);
-  });
-
-  it("deleting does not make room for another new scan within the hour", async () => {
-    const headers = await bearer(7);
-    const id = await created(headers, scanOf(7));
-    expect((await submit(headers, sent(scanOf(7, { made_at: 1_790_000_100 })))).status).toBe(429);
-    expect((await remove(headers, id)).status).toBe(204);
-    const again = await submit(headers, sent(scanOf(7, { made_at: 1_790_000_100 })));
-    expect(again.status).toBe(429);
-    expect((await again.json<{ retry_after: number }>()).retry_after).toBeGreaterThan(3500);
   });
 });

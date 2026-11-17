@@ -5,7 +5,7 @@ import { readBytes } from "./maps";
 import { type ReplayFile, parseReplay } from "./osr";
 import { chunked } from "./gate";
 import { loadScan } from "./scans";
-import { removeObjects } from "./sweep";
+import { removeObjects } from "./objects";
 
 const MAX_REPLAY = 4 * 1024 * 1024;
 export const QUOTA = 100 * 1024 * 1024;

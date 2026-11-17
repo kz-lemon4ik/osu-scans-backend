@@ -20,7 +20,7 @@ const file = replayBytes(replayParts());
 
 async function submitted(osuId = 7, made_at = 1_790_000_000): Promise<Sent> {
   await saveAccount(env.DB, { id: osuId, username: "Synthetic", previous_usernames: [] }, nowS());
-  await env.DB.prepare("UPDATE submission_clock SET last_at = last_at - 7200 WHERE osu_id = ?").bind(osuId).run();
+  await env.DB.prepare("UPDATE submission_log SET at = at - 7200 WHERE osu_id = ?").bind(osuId).run();
   const headers = await bearer(osuId);
   const response = await SELF.fetch("https://api.test/api/v1/submissions", {
     method: "POST",
@@ -162,7 +162,7 @@ describe("the replay budget", () => {
   it("a new scan does not wait for the relay", async () => {
     const sent = await submitted();
     await stored(10.5e9);
-    await env.DB.prepare("UPDATE submission_clock SET last_at = last_at - 7200 WHERE osu_id = 7").run();
+    await env.DB.prepare("UPDATE submission_log SET at = at - 7200 WHERE osu_id = 7").run();
     const request = new Request("https://api.test/api/v1/submissions", {
       method: "POST",
       headers: sent.headers,

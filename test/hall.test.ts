@@ -16,7 +16,7 @@ async function account(osuId: number, username: string, previous: string[] = [])
 
 async function scanFor(osuId: number, scan: Record<string, unknown>, options: Options = {}): Promise<string> {
   await env.DB.prepare("UPDATE submissions SET created_at = created_at - 3601 WHERE osu_id = ?").bind(osuId).run();
-  await env.DB.prepare("UPDATE submission_clock SET last_at = last_at - 3601 WHERE osu_id = ?").bind(osuId).run();
+  await env.DB.prepare("UPDATE submission_log SET at = at - 3601 WHERE osu_id = ?").bind(osuId).run();
   const headers = await bearer(osuId);
   const response = await SELF.fetch("https://api.test/api/v1/submissions", {
     method: "POST",

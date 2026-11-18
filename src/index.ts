@@ -9,6 +9,7 @@ import { listOwn, removeOwn, setVisibility, submit } from "./submissions";
 import { one, ownForSite, pageOf, player, table } from "./hall";
 import { fillPlays, plays } from "./plays";
 import { release } from "./releases";
+import { admin } from "./admin";
 import { checkFormula } from "./formula";
 import { DAILY, sweep } from "./sweep";
 
@@ -125,6 +126,9 @@ export default {
     }
     if (replays && file) {
       return Response.redirect(`${replays.origin}${url.pathname}`, 301);
+    }
+    if (url.pathname.startsWith("/api/admin/")) {
+      return admin(request, env, nowS, url.pathname.slice("/api/admin/".length), url);
     }
     if (url.pathname.startsWith("/dl/")) {
       return release(request, env, url.pathname.slice("/dl/".length));

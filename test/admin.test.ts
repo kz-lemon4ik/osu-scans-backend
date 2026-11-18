@@ -1,0 +1,96 @@
+import { SELF, env } from "cloudflare:test";
+import { describe, expect, it } from "vitest";
+import { createSession, saveAccount } from "../src/auth";
+import { bearer, scanOf } from "./helpers";
+
+const ADMIN = 9901;
+const SITE = "https://site.test";
+const nowS = () => Math.floor(Date.now() / 1000);
+
+async function cookie(osuId: number): Promise<string> {
+  await saveAccount(env.DB, { id: osuId, username: `Player${osuId}`, previous_usernames: [] }, nowS());
+  return `lost_scores_session=${await createSession(env.DB, osuId, "web", nowS())}`;
+}
+
+async function published(osuId: number): Promise<string> {
+  await saveAccount(env.DB, { id: osuId, username: `Player${osuId}`, previous_usernames: [] }, nowS());
+  const headers = await bearer(osuId);
+  const sent = await SELF.fetch("https://api.test/api/v1/submissions", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ app: "0.7.27", formula: "2026.1026.0", scan: scanOf(osuId) }),
+  });
+  const { id } = await sent.json<{ id: string }>();
+  await SELF.fetch(`https://api.test/api/v1/submissions/${id}/publish`, { method: "POST", headers });
+  return id;
+}
+
+async function hallIds(): Promise<number[]> {
+  const hall = await (await SELF.fetch("https://api.test/api/submissions/list")).json<{ rows: { user_id: number }[] }>();
+  return hall.rows.map((row) => row.user_id);
+}
+
+describe("admin panel", () => {
+  it("does not exist for guests, other players or the program's tokens", async () => {
+    const other = await cookie(5);
+    const app = await bearer(ADMIN);
+    for (const headers of [{}, { cookie: other }, app]) {
+      for (const path of ["me", "scans", "log", "scans/abcdefgh"]) {
+        expect((await SELF.fetch(`https://api.test/api/admin/${path}`, { headers })).status, path).toBe(404);
+      }
+    }
+  });
+
+  it("lists published scans with their check and changes nothing without the site's origin", async () => {
+    const id = await published(11);
+    const admin = await cookie(ADMIN);
+    const me = await SELF.fetch("https://api.test/api/admin/me", { headers: { cookie: admin } });
+    expect(await me.json()).toEqual({ admin: true, osu_id: ADMIN });
+    const list = await (await SELF.fetch("https://api.test/api/admin/scans?view=waiting", { headers: { cookie: admin } })).json<{
+      summary: { published: number; waiting: number };
+      rows: { id: string; username: string; status: string; verdict: string | null }[];
+    }>();
+    expect(list.summary).toMatchObject({ published: 1, waiting: 1 });
+    expect(list.rows.map((row) => [row.id, row.username, row.status, row.verdict])).toEqual([[id, "Player11", "unverified", null]]);
+    const forged = await SELF.fetch(`https://api.test/api/admin/scans/${id}/status`, {
+      method: "POST",
+      headers: { cookie: admin, origin: "https://evil.test", "content-type": "application/json" },
+      body: JSON.stringify({ status: "hidden" }),
+    });
+    expect(forged.status).toBe(403);
+    expect(await hallIds()).toEqual([11]);
+  });
+
+  it("hides a scan from the Hall, brings it back for a new check and keeps a log", async () => {
+    const id = await published(12);
+    await env.DB.prepare("UPDATE checks SET verdict = 'flagged', notes = '[]', attempts = 1 WHERE submission_id = ?").bind(id).run();
+    const admin = await cookie(ADMIN);
+    const post = (path: string, body?: unknown) =>
+      SELF.fetch(`https://api.test/api/admin/scans/${id}/${path}`, {
+        method: "POST",
+        headers: { cookie: admin, origin: SITE, "content-type": "application/json" },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+    expect((await post("status", { status: "nonsense" })).status).toBe(400);
+    expect((await post("status", { status: "hidden" })).status).toBe(200);
+    expect(await hallIds()).toEqual([]);
+    const flagged = await (await SELF.fetch("https://api.test/api/admin/scans?view=hidden", { headers: { cookie: admin } })).json<{ rows: { id: string }[] }>();
+    expect(flagged.rows.map((row) => row.id)).toEqual([id]);
+    expect((await post("status", { status: "unverified" })).status).toBe(200);
+    expect(await hallIds()).toEqual([12]);
+    const check = await env.DB.prepare("SELECT verdict, attempts FROM checks WHERE submission_id = ?").bind(id).first();
+    expect(check).toEqual({ verdict: null, attempts: 0 });
+    await env.DB.prepare("INSERT INTO submission_replays (submission_id, row, sha256) VALUES (?, 0, ?)").bind(id, "b".repeat(64)).run();
+    expect(await (await post("replays")).json()).toEqual({ id, removed: 1 });
+    expect((await post("recheck")).status).toBe(200);
+    const detail = await (await SELF.fetch(`https://api.test/api/admin/scans/${id}`, { headers: { cookie: admin } })).json<{ status: string; replays: number }>();
+    expect(detail).toMatchObject({ status: "unverified", replays: 0 });
+    const log = await (await SELF.fetch("https://api.test/api/admin/log", { headers: { cookie: admin } })).json<{ action: string; detail: string | null }[]>();
+    expect(log.map((entry) => [entry.action, entry.detail])).toEqual([
+      ["recheck", null],
+      ["replays", null],
+      ["status", "hidden -> unverified"],
+      ["status", "unverified -> hidden"],
+    ]);
+  });
+});

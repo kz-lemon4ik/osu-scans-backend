@@ -10,6 +10,7 @@ export default defineConfig(async () => {
         miniflare: {
           bindings: {
             TEST_MIGRATIONS: migrations,
+            ADMIN_IDS: "9901",
             OSU_CLIENT_ID: "1",
             OSU_CLIENT_SECRET: "test",
             ACCOUNT_CEILING: "10",

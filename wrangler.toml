@@ -2,6 +2,11 @@ name = "lost-scores-api"
 main = "src/index.ts"
 compatibility_date = "2026-11-01"
 workers_dev = false
+routes = [
+  { pattern = "lost.lemon4ik.kz/api/*", zone_name = "lemon4ik.kz" },
+  { pattern = "lost.lemon4ik.kz/dl/*", zone_name = "lemon4ik.kz" },
+  { pattern = "replays.lemon4ik.kz", custom_domain = true },
+]
 
 [vars]
 OSU_RATE_PER_MINUTE = "60"
@@ -11,6 +16,7 @@ INLINE_CALLS = "10"
 REPLAY_BUDGET_USD = "5"
 SITE_URL = "https://lost.lemon4ik.kz"
 ADMIN_IDS = ""
+REPLAYS_ORIGIN = "https://replays.lemon4ik.kz"
 OSU_REDIRECT_URI = "https://lost.lemon4ik.kz/api/auth/callback"
 
 [[services]]

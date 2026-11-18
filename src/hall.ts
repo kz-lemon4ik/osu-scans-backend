@@ -105,7 +105,7 @@ function lostScore(row: Record<string, unknown>, replay: string | null): Record<
 function detail(row: Row, scan: SavedScan, page: Page, files: Map<number, string>): Record<string, unknown> {
   const shownRows = rowsOf(scan);
   return {
-    metadata: { analysis_timestamp: iso(row.made_at), user_identifier: row.username },
+    metadata: { analysis_timestamp: iso(row.made_at), user_identifier: row.username, user_id: row.osu_id },
     summary_stats: {
       lost_scores_found: row.lost_ranked,
       lost_scores_total: row.lost_total,

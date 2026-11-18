@@ -98,7 +98,7 @@ describe("hall of fame", () => {
     const response = await SELF.fetch("https://api.test/api/submissions/synthetic?offset=1&limit=1");
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({
-      metadata: { analysis_timestamp: new Date(1_790_000_000 * 1000).toISOString(), user_identifier: "Synthetic" },
+      metadata: { analysis_timestamp: new Date(1_790_000_000 * 1000).toISOString(), user_identifier: "Synthetic", user_id: 7 },
       summary_stats: {
         lost_scores_found: 3,
         lost_scores_total: 3,

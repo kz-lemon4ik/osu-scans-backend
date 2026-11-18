@@ -140,20 +140,21 @@ describe("hall of fame", () => {
     expect(await missing.json()).toEqual({ error: "not_found" });
   });
 
-  it("adds the Potential Top only when asked, with grades and mods it can show", async () => {
+  it("adds the Potential Top only when asked, capped and with grades and mods it can show", async () => {
     await account(7, "Synthetic");
-    const top = [
-      { ...lostRow(1), place: 1, weight: 1, weighted: 201, lost: true, kept_pp: 150 },
-      { ...lostRow(2), place: 2, weight: 0.95, weighted: 191.9, lost: false, kept_pp: null, grade: "<b>", mods: "x<y" },
-    ];
-    await scanFor(7, scanOf(7, { potential: { ...scanOf(7).potential, rows: top } }));
+    const good = { ...lostRow(1), place: 1, weight: 1, weighted: 201, lost: true, kept_pp: 150 };
+    const id = await scanFor(7, scanOf(7, { potential: { ...scanOf(7).potential, rows: [good] } }));
     const plain = await (await SELF.fetch("https://api.test/api/submissions/7")).json<Record<string, unknown>>();
     expect(plain.potential_top).toBeUndefined();
-    const response = await SELF.fetch("https://api.test/api/submissions/7?with=potential");
-    const body = await response.json<{ potential_top: Record<string, unknown>[] }>();
-    expect(body.potential_top).toHaveLength(2);
-    expect(body.potential_top[0]).toMatchObject({ place: 1, pp: 201, weight: 1, weighted: 201, lost: true, kept_pp: 150, rank: "A", mods: ["HD", "DT"], title: "Title 1" });
-    expect(body.potential_top[1]).toMatchObject({ place: 2, lost: false, kept_pp: null, rank: null, mods: [] });
+    const shown = await (await SELF.fetch("https://api.test/api/submissions/7?with=potential")).json<{ potential_top: Record<string, unknown>[] }>();
+    expect(shown.potential_top).toEqual([
+      expect.objectContaining({ place: 1, pp: 201, weight: 1, weighted: 201, lost: true, kept_pp: 150, rank: "A", mods: ["HD", "DT"], title: "Title 1" }),
+    ]);
+    const odd = { ...scanOf(7), potential: { ...scanOf(7).potential, rows: [{ ...good, grade: "<b>", mods: "x<y" }, ...Array.from({ length: 250 }, () => good)] } };
+    await env.SUBMISSIONS.put(`submissions/${id}.json.gz`, await gzip(JSON.stringify(odd)));
+    const capped = await (await SELF.fetch("https://api.test/api/submissions/7?with=potential")).json<{ potential_top: Record<string, unknown>[] }>();
+    expect(capped.potential_top).toHaveLength(200);
+    expect(capped.potential_top[0]).toMatchObject({ rank: null, mods: [] });
   });
 
   it("finds a renamed player by an old name and by id", async () => {

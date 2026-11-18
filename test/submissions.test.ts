@@ -329,6 +329,42 @@ describe("submission safety", () => {
     expect(response.status).toBe(201);
   });
 
+  it("rejects a Potential Top that is too long or holds rows it cannot show", async () => {
+    const headers = await bearer(7);
+    const good = { ...lostRow(1), place: 1, weight: 1, weighted: 201, lost: true, kept_pp: 150 };
+    const base = scanOf(7).potential;
+    const broken: Record<string, unknown>[] = [
+      { ...base, rows: Array.from({ length: 201 }, (_, index) => ({ ...good, place: Math.min(index + 1, 200) })) },
+      { ...base, rows: [{ ...good, grade: "<b>" }] },
+      { ...base, rows: [{ ...good, title: "x".repeat(600) }] },
+      { ...base, rows: [{ ...good, place: 0 }] },
+      { ...base, rows: [{ ...good, weight: 2 }] },
+      { ...base, rows: [{ ...good, lost: "yes" }] },
+      { ...base, rows: "many" },
+      { ...base, online: Array.from({ length: 201 }, () => ({})) },
+      { ...base, current_accuracy: 101 },
+      { ...base, lost_in_top: -1 },
+    ];
+    for (const potential of broken) {
+      const response = await submit(headers, sent(scanOf(7, { potential })));
+      expect(response.status, JSON.stringify(potential).slice(0, 120)).toBe(400);
+    }
+    expect(await rows()).toBe(0);
+  });
+
+  it("accepts a full Potential Top of two hundred plays", async () => {
+    const top = Array.from({ length: 200 }, (_, index) => ({
+      ...lostRow(index + 1),
+      place: index + 1,
+      weight: 0.95 ** index,
+      weighted: (200 + index) * 0.95 ** index,
+      lost: index % 3 === 0,
+      kept_pp: index % 3 === 0 ? 150 : null,
+    }));
+    const response = await submit(await bearer(7), sent(scanOf(7, { potential: { ...scanOf(7).potential, rows: top } })));
+    expect(response.status).toBe(201);
+  });
+
   it("keeps no row for a scan that is not stored yet", async () => {
     let release = () => {};
     const released = new Promise<void>((resolve) => {

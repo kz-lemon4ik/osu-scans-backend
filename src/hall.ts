@@ -2,7 +2,7 @@ import { sessionOf } from "./auth";
 import type { Env } from "./env";
 import { filesOf } from "./replays";
 import { loadScan } from "./scans";
-import { GRADES, MODS, json, ownList, type SavedScan } from "./submissions";
+import { GRADES, MODS, TOP_ROWS, json, ownList, type SavedScan } from "./submissions";
 
 const TABLE_SIZE = 100;
 const PAGE = 50;
@@ -136,7 +136,7 @@ function detail(row: Row, scan: SavedScan, page: Page, files: Map<number, string
     verified: row.status === "verified",
   };
   if (page.potential) {
-    const top = Array.isArray(potential.rows) ? potential.rows : [];
+    const top = Array.isArray(potential.rows) ? potential.rows.slice(0, TOP_ROWS) : [];
     body.potential_top = top.flatMap((value) => {
       const entry = rowOf(value);
       return entry ? [potentialRow(entry)] : [];

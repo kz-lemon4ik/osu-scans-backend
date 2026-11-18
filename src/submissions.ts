@@ -25,6 +25,7 @@ const MD5 = /^[0-9a-f]{32}$/;
 export const GRADES = new Set(["XH", "X", "SH", "S", "A", "B", "C", "D"]);
 export const MAP_STATUSES = new Set(["ranked", "approved", "qualified", "loved", "pending", "wip", "graveyard", "unknown"]);
 export const MODS = /^(?:[A-Z][A-Z0-9])*$/;
+export const TOP_ROWS = 200;
 
 export interface Potential {
   current_pp: number;
@@ -105,7 +106,37 @@ function rowOk(value: unknown, nowS: number): boolean {
   );
 }
 
-function potentialOf(value: unknown): Potential | null | undefined {
+function potentialRowOk(value: unknown, nowS: number): boolean {
+  const row = objectOf(value);
+  const hits = objectOf(row?.hits);
+  return (
+    row !== null &&
+    hits !== null &&
+    whole(row.place, TOP_ROWS) &&
+    row.place >= 1 &&
+    amount(row.pp) &&
+    amount(row.weighted) &&
+    amount(row.weight, 1) &&
+    typeof row.lost === "boolean" &&
+    (row.kept_pp === null || row.kept_pp === undefined || amount(row.kept_pp)) &&
+    amount(row.accuracy, 100) &&
+    dated(row.unix_time, nowS) &&
+    optionalId(row.beatmap_id) &&
+    optionalId(row.beatmapset_id) &&
+    ROW_TEXTS.every((key) => typeof row[key] === "string" && (row[key] as string).length <= MAX_TEXT) &&
+    GRADES.has(row.grade as string) &&
+    MAP_STATUSES.has(row.status as string) &&
+    MODS.test(row.mods as string) &&
+    whole(row.score, MAX_ID) &&
+    HIT_COUNTS.every((key) => whole(hits[key], MAX_ID))
+  );
+}
+
+function optionalAmount(value: unknown, max: number): boolean {
+  return value === null || value === undefined || amount(value, max);
+}
+
+function potentialOf(value: unknown, nowS: number): Potential | null | undefined {
   if (value === null || value === undefined) {
     return null;
   }
@@ -113,11 +144,23 @@ function potentialOf(value: unknown): Potential | null | undefined {
   if (!fields) {
     return undefined;
   }
-  const { current_pp, potential_pp, global_rank } = fields;
+  const { current_pp, potential_pp, global_rank, current_accuracy, potential_accuracy, lost_in_top, rows, online } = fields;
   if (!amount(current_pp) || !amount(potential_pp) || potential_pp < current_pp - PP_SLACK) {
     return undefined;
   }
   if (global_rank !== null && global_rank !== undefined && !whole(global_rank, MAX_ID)) {
+    return undefined;
+  }
+  if (!optionalAmount(current_accuracy, 100) || !optionalAmount(potential_accuracy, 100)) {
+    return undefined;
+  }
+  if (lost_in_top !== null && lost_in_top !== undefined && !whole(lost_in_top, TOP_ROWS)) {
+    return undefined;
+  }
+  if (rows !== undefined && (!Array.isArray(rows) || rows.length > TOP_ROWS || !rows.every((row) => potentialRowOk(row, nowS)))) {
+    return undefined;
+  }
+  if (online !== undefined && (!Array.isArray(online) || online.length > TOP_ROWS)) {
     return undefined;
   }
   return fields as unknown as Potential;
@@ -145,7 +188,7 @@ function sentOf(text: string, nowS: number): Sent | null {
     !fields.lost.every((row) => rowOk(row, nowS)) ||
     !whole(fields.lost_total, MAX_ROWS) ||
     !whole(fields.lost_ranked, MAX_ROWS) ||
-    potentialOf(fields.potential) === undefined
+    potentialOf(fields.potential, nowS) === undefined
   ) {
     return null;
   }

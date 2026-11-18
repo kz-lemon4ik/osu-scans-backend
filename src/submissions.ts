@@ -22,6 +22,9 @@ const ROW_TEXTS = ["mods", "grade", "status", "artist", "title", "version", "cre
 const HIT_COUNTS = ["n300", "n100", "n50", "misses"];
 const ROW_WHOLES = ["score", "kept_score", "max_combo"];
 const MD5 = /^[0-9a-f]{32}$/;
+const GRADES = new Set(["XH", "X", "SH", "S", "A", "B", "C", "D"]);
+const MAP_STATUSES = new Set(["ranked", "approved", "qualified", "loved", "pending", "wip", "graveyard", "unknown"]);
+const MODS = /^(?:[A-Z][A-Z0-9])*$/;
 
 export interface Potential {
   current_pp: number;
@@ -92,6 +95,9 @@ function rowOk(value: unknown, nowS: number): boolean {
     optionalId(row.beatmap_id) &&
     optionalId(row.beatmapset_id) &&
     ROW_TEXTS.every((key) => typeof row[key] === "string" && (row[key] as string).length <= MAX_TEXT) &&
+    GRADES.has(row.grade as string) &&
+    MAP_STATUSES.has(row.status as string) &&
+    MODS.test(row.mods as string) &&
     ROW_WHOLES.every((key) => whole(row[key], MAX_ID)) &&
     typeof row.beatmap_md5 === "string" &&
     MD5.test(row.beatmap_md5) &&

@@ -304,6 +304,31 @@ describe("submission safety", () => {
     expect(await rows()).toBe(0);
   });
 
+  it("rejects plays whose grade, map status or mods are not osu! values", async () => {
+    const headers = await bearer(7);
+    const row = lostRow(1);
+    const broken: Record<string, unknown>[] = [
+      { ...row, grade: "<img src=x onerror=alert(1)>" },
+      { ...row, grade: "SS" },
+      { ...row, status: "<b>ranked</b>" },
+      { ...row, mods: "HD<script>" },
+      { ...row, mods: "HDD" },
+    ];
+    for (const bad of broken) {
+      const response = await submit(headers, sent(scanOf(7, { lost: [bad] })));
+      expect(response.status, JSON.stringify(bad)).toBe(400);
+    }
+    expect(await rows()).toBe(0);
+  });
+
+  it("accepts every osu! grade, map status and a play without mods", async () => {
+    const grades = ["XH", "X", "SH", "S", "A", "B", "C", "D"];
+    const statuses = ["ranked", "approved", "qualified", "loved", "pending", "wip", "graveyard", "unknown"];
+    const lost = grades.map((grade, index) => ({ ...lostRow(index + 1), grade, status: statuses[index], mods: index === 0 ? "" : "HDV2" }));
+    const response = await submit(await bearer(7), sent(scanOf(7, { lost, lost_total: lost.length, lost_ranked: 2 })));
+    expect(response.status).toBe(201);
+  });
+
   it("keeps no row for a scan that is not stored yet", async () => {
     let release = () => {};
     const released = new Promise<void>((resolve) => {

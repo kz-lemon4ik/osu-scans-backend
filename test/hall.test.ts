@@ -115,6 +115,8 @@ describe("hall of fame", () => {
           replay: null,
           pp: 202,
           kept_pp: 150,
+          score: 900_000,
+          kept_score: 950_000,
           beatmap_id: 2,
           beatmapset_id: 20,
           artist: "Artist",

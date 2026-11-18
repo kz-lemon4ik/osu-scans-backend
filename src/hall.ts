@@ -88,6 +88,8 @@ function lostScore(row: Record<string, unknown>, replay: string | null): Record<
     replay,
     pp: numberOr(row.pp),
     kept_pp: numberOr(row.kept_pp),
+    score: numberOr(row.score),
+    kept_score: numberOr(row.kept_score),
     beatmap_id: numberOr(row.beatmap_id),
     beatmapset_id: numberOr(row.beatmapset_id),
     artist: textOr(row.artist),

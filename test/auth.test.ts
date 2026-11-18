@@ -69,8 +69,8 @@ describe("sessions", () => {
   });
 
   it("sets the cookie http only, secure and lax", () => {
-    expect(sessionCookie("abc")).toBe("lost_scores_session=abc; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=7776000");
-    expect(clearedCookie()).toBe("lost_scores_session=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0");
+    expect(sessionCookie("abc")).toBe("__Host-lost_scores_session=abc; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=7776000");
+    expect(clearedCookie()).toBe("__Host-lost_scores_session=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0");
   });
 });
 

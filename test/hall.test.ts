@@ -183,7 +183,7 @@ describe("hall of fame", () => {
   it("lists the own scans for the site's cookie", async () => {
     await account(7, "Synthetic");
     const id = await scanFor(7, scanOf(7), { publish: false });
-    const cookie = `lost_scores_session=${await createSession(env.DB, 7, "web", nowS())}`;
+    const cookie = `__Host-lost_scores_session=${await createSession(env.DB, 7, "web", nowS())}`;
     const response = await SELF.fetch("https://api.test/api/user/submissions", { headers: { cookie } });
     expect(response.status).toBe(200);
     expect((await response.json<{ id: string; visibility: string }[]>()).map((item) => [item.id, item.visibility])).toEqual([[id, "private"]]);
@@ -193,8 +193,8 @@ describe("hall of fame", () => {
   it("opens one submission for anybody when public and for its owner when private", async () => {
     await account(7, "Synthetic");
     const id = await scanFor(7, scanOf(7), { publish: false });
-    const cookie = `lost_scores_session=${await createSession(env.DB, 7, "web", nowS())}`;
-    const stranger = `lost_scores_session=${await createSession(env.DB, 8, "web", nowS())}`;
+    const cookie = `__Host-lost_scores_session=${await createSession(env.DB, 7, "web", nowS())}`;
+    const stranger = `__Host-lost_scores_session=${await createSession(env.DB, 8, "web", nowS())}`;
     const open = (headers: Record<string, string> = {}) => SELF.fetch(`https://api.test/api/submission/${id}`, { headers });
     expect((await open()).status).toBe(404);
     expect((await open({ cookie: stranger })).status).toBe(404);

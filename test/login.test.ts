@@ -43,7 +43,7 @@ function back(response: Response): Record<string, string> {
 
 async function loggedIn(): Promise<string> {
   const response = await callback({ code: "good", state: await startWeb() });
-  const session = (response.headers.get("set-cookie") ?? "").split(", ").find((cookie) => cookie.startsWith("lost_scores_session="));
+  const session = (response.headers.get("set-cookie") ?? "").split(", ").find((cookie) => cookie.startsWith("__Host-lost_scores_session="));
   return (session ?? "").split(";")[0];
 }
 
@@ -66,7 +66,7 @@ describe("site login", () => {
     expect(response.status).toBe(302);
     expect(back(response)).toEqual({ source: "web", username: "Synthetic", user_id: "7" });
     expect(response.headers.get("set-cookie")).toMatch(
-      /lost_scores_session=[A-Za-z0-9_-]{43}; HttpOnly; Secure; SameSite=Lax; Path=\/; Max-Age=7776000/,
+      /__Host-lost_scores_session=[A-Za-z0-9_-]{43}; HttpOnly; Secure; SameSite=Lax; Path=\/; Max-Age=7776000/,
     );
     const exchange = osu.calls.find((call) => call.url.pathname === "/oauth/token");
     expect(exchange?.body).toContain("grant_type=authorization_code");
@@ -80,7 +80,7 @@ describe("site login", () => {
     osu = osuWithProfile();
     const unknown = await callback({ code: "good", state: "unknown" });
     expect(back(unknown)).toEqual({ error: "login_expired" });
-    expect(unknown.headers.get("set-cookie") ?? "").not.toContain("lost_scores_session=");
+    expect(unknown.headers.get("set-cookie") ?? "").not.toContain("__Host-lost_scores_session=");
     const state = await startWeb();
     await callback({ code: "good", state });
     expect(back(await callback({ code: "good", state }))).toEqual({ error: "login_expired" });
@@ -93,7 +93,7 @@ describe("site login", () => {
     osu = osuWithProfile();
     const response = await callback({ error: "access_denied", state: await startWeb() });
     expect(back(response)).toEqual({ error: "access_denied" });
-    expect(response.headers.get("set-cookie") ?? "").not.toContain("lost_scores_session=");
+    expect(response.headers.get("set-cookie") ?? "").not.toContain("__Host-lost_scores_session=");
     expect(osu.calls).toHaveLength(0);
   });
 
@@ -101,7 +101,7 @@ describe("site login", () => {
     osu = osuWithProfile();
     const response = await callback({ code: "bad", state: await startWeb() });
     expect(back(response)).toEqual({ error: "osu_refused" });
-    expect(response.headers.get("set-cookie") ?? "").not.toContain("lost_scores_session=");
+    expect(response.headers.get("set-cookie") ?? "").not.toContain("__Host-lost_scores_session=");
   });
 
   it("answers me with the cookie and lets only the site read it", async () => {
@@ -123,12 +123,22 @@ describe("site login", () => {
     expect((await SELF.fetch("https://api.test/api/user/me")).status).toBe(401);
   });
 
+  it("reads its own session when the old site's cookie for the whole domain comes first", async () => {
+    osu = osuWithProfile();
+    const cookie = await loggedIn();
+    const response = await SELF.fetch("https://api.test/api/user/me", {
+      headers: { cookie: `lost_scores_session=old-site-token; ${cookie}`, origin: "https://site.test" },
+    });
+    expect(response.status).toBe(200);
+    expect(cookie.startsWith("__Host-")).toBe(true);
+  });
+
   it("revokes the session on logout", async () => {
     osu = osuWithProfile();
     const cookie = await loggedIn();
     const response = await SELF.fetch("https://api.test/api/auth/logout", { method: "POST", headers: { cookie } });
     expect(response.status).toBe(204);
-    expect(response.headers.get("set-cookie")).toBe("lost_scores_session=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0");
+    expect(response.headers.get("set-cookie")).toBe("__Host-lost_scores_session=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0");
     expect((await SELF.fetch("https://api.test/api/user/me", { headers: { cookie } })).status).toBe(401);
   });
 
@@ -141,7 +151,7 @@ describe("site login", () => {
     const state = remember(start);
     const stranger = await callback({ code: "good", state }, "");
     expect(back(stranger)).toEqual({ error: "login_expired" });
-    expect(stranger.headers.get("set-cookie") ?? "").not.toContain("lost_scores_session=");
+    expect(stranger.headers.get("set-cookie") ?? "").not.toContain("__Host-lost_scores_session=");
     const other = await callback({ code: "good", state }, `lost_scores_login=${"x".repeat(43)}`);
     expect(back(other)).toEqual({ error: "login_expired" });
     const own = await callback({ code: "good", state });
@@ -222,7 +232,7 @@ describe("app login", () => {
     osu = osuWithProfile();
     const state = await startApp();
     const page = await callback({ code: "good", state });
-    expect(page.headers.get("set-cookie") ?? "").not.toContain("lost_scores_session=");
+    expect(page.headers.get("set-cookie") ?? "").not.toContain("__Host-lost_scores_session=");
     const { code, challenge } = toApp(page);
     expect(code).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(challenge).toBe(await sha256Hex(VERIFIER));

@@ -9,7 +9,7 @@ const nowS = () => Math.floor(Date.now() / 1000);
 
 async function cookie(osuId: number): Promise<string> {
   await saveAccount(env.DB, { id: osuId, username: `Player${osuId}`, previous_usernames: [] }, nowS());
-  return `lost_scores_session=${await createSession(env.DB, osuId, "web", nowS())}`;
+  return `__Host-lost_scores_session=${await createSession(env.DB, osuId, "web", nowS())}`;
 }
 
 async function published(osuId: number): Promise<string> {
@@ -36,7 +36,7 @@ describe("admin panel", () => {
     const app = await bearer(ADMIN);
     const appToken = app.authorization.slice("Bearer ".length);
     const web = await cookie(ADMIN);
-    for (const headers of [{}, { cookie: other }, app, { cookie: `lost_scores_session=${appToken}` }, { cookie: web, ...app }]) {
+    for (const headers of [{}, { cookie: other }, app, { cookie: `__Host-lost_scores_session=${appToken}` }, { cookie: web, ...app }]) {
       for (const path of ["me", "scans", "log", "scans/abcdefgh"]) {
         expect((await SELF.fetch(`https://api.test/api/admin/${path}`, { headers })).status, path).toBe(404);
       }

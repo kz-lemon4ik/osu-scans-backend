@@ -1,7 +1,7 @@
 import type { Env } from "./env";
 import type { OsuUser } from "./osu";
 
-export const COOKIE = "lost_scores_session";
+export const COOKIE = "__Host-lost_scores_session";
 export const SESSION_S = 90 * 86_400;
 const RENEW_S = 86_400;
 

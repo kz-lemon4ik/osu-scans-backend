@@ -152,7 +152,7 @@ describe("submissions", () => {
 
   it("needs a bearer session", async () => {
     const web = await createSession(env.DB, 7, "web", nowS());
-    const strangers: Record<string, string>[] = [{}, { authorization: "Bearer unknown" }, { cookie: `lost_scores_session=${web}` }];
+    const strangers: Record<string, string>[] = [{}, { authorization: "Bearer unknown" }, { cookie: `__Host-lost_scores_session=${web}` }];
     for (const headers of strangers) {
       const response = await submit(headers, sent(scanOf(7)));
       expect(response.status).toBe(401);

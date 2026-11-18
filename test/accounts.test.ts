@@ -21,7 +21,7 @@ describe("accounts", () => {
   it("serves maps and player data only with a bearer session", async () => {
     osu = fakeOsu(() => Response.json(user));
     const web = await createSession(env.DB, 7, "web", nowS());
-    const strangers: Record<string, string>[] = [{}, { authorization: "Bearer unknown" }, { cookie: `lost_scores_session=${web}` }];
+    const strangers: Record<string, string>[] = [{}, { authorization: "Bearer unknown" }, { cookie: `__Host-lost_scores_session=${web}` }];
     for (const headers of strangers) {
       for (const response of [await maps(headers), await player(headers)]) {
         expect(response.status).toBe(401);

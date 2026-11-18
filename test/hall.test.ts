@@ -106,6 +106,9 @@ describe("hall of fame", () => {
         potential_pp: 1054.5,
         delta_pp: 54.5,
         current_global_rank: 12345,
+        current_accuracy: 98.1,
+        potential_accuracy: 98,
+        lost_in_top: 2,
       },
       lost_scores: [
         {
@@ -135,6 +138,22 @@ describe("hall of fame", () => {
     const missing = await SELF.fetch("https://api.test/api/submissions/Nobody");
     expect(missing.status).toBe(404);
     expect(await missing.json()).toEqual({ error: "not_found" });
+  });
+
+  it("adds the Potential Top only when asked, with grades and mods it can show", async () => {
+    await account(7, "Synthetic");
+    const top = [
+      { ...lostRow(1), place: 1, weight: 1, weighted: 201, lost: true, kept_pp: 150 },
+      { ...lostRow(2), place: 2, weight: 0.95, weighted: 191.9, lost: false, kept_pp: null, grade: "<b>", mods: "x<y" },
+    ];
+    await scanFor(7, scanOf(7, { potential: { ...scanOf(7).potential, rows: top } }));
+    const plain = await (await SELF.fetch("https://api.test/api/submissions/7")).json<Record<string, unknown>>();
+    expect(plain.potential_top).toBeUndefined();
+    const response = await SELF.fetch("https://api.test/api/submissions/7?with=potential");
+    const body = await response.json<{ potential_top: Record<string, unknown>[] }>();
+    expect(body.potential_top).toHaveLength(2);
+    expect(body.potential_top[0]).toMatchObject({ place: 1, pp: 201, weight: 1, weighted: 201, lost: true, kept_pp: 150, rank: "A", mods: ["HD", "DT"], title: "Title 1" });
+    expect(body.potential_top[1]).toMatchObject({ place: 2, lost: false, kept_pp: null, rank: null, mods: [] });
   });
 
   it("finds a renamed player by an old name and by id", async () => {

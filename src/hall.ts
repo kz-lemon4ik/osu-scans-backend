@@ -2,7 +2,7 @@ import { sessionOf } from "./auth";
 import type { Env } from "./env";
 import { filesOf } from "./replays";
 import { loadScan } from "./scans";
-import { json, ownList, type SavedScan } from "./submissions";
+import { GRADES, MODS, json, ownList, type SavedScan } from "./submissions";
 
 const TABLE_SIZE = 100;
 const PAGE = 50;
@@ -27,6 +27,7 @@ interface Row {
 interface Page {
   offset: number;
   limit: number;
+  potential: boolean;
 }
 
 function iso(unixS: unknown): string | null {
@@ -57,6 +58,7 @@ export function pageOf(url: URL): Page {
   return {
     offset: Number.isInteger(offset) && offset >= 0 ? offset : 0,
     limit: Number.isInteger(limit) && limit >= 1 ? Math.min(limit, MAX_PAGE) : PAGE,
+    potential: url.searchParams.get("with") === "potential",
   };
 }
 
@@ -91,20 +93,32 @@ function lostScore(row: Record<string, unknown>, replay: string | null): Record<
     title: textOr(row.title),
     creator: textOr(row.creator),
     version: textOr(row.version),
-    mods: typeof row.mods === "string" ? (row.mods.match(/.{2}/g) ?? []) : [],
+    mods: typeof row.mods === "string" && MODS.test(row.mods) ? (row.mods.match(/.{2}/g) ?? []) : [],
     accuracy: numberOr(row.accuracy),
     count100: numberOr(hits.n100),
     count50: numberOr(hits.n50),
     countMiss: numberOr(hits.misses),
-    rank: textOr(row.grade),
+    rank: typeof row.grade === "string" && GRADES.has(row.grade) ? row.grade : null,
     status: textOr(row.status),
     score_time: iso(row.unix_time),
   };
 }
 
+function potentialRow(row: Record<string, unknown>): Record<string, unknown> {
+  return {
+    ...lostScore(row, null),
+    place: numberOr(row.place),
+    weight: numberOr(row.weight),
+    weighted: numberOr(row.weighted),
+    lost: row.lost === true,
+    kept_pp: numberOr(row.kept_pp),
+  };
+}
+
 function detail(row: Row, scan: SavedScan, page: Page, files: Map<number, string>): Record<string, unknown> {
   const shownRows = rowsOf(scan);
-  return {
+  const potential = rowOf(scan.potential) ?? {};
+  const body: Record<string, unknown> = {
     metadata: { analysis_timestamp: iso(row.made_at), user_identifier: row.username, user_id: row.osu_id },
     summary_stats: {
       lost_scores_found: row.lost_ranked,
@@ -113,11 +127,22 @@ function detail(row: Row, scan: SavedScan, page: Page, files: Map<number, string
       potential_pp: row.potential_pp,
       delta_pp: row.lost_pp,
       current_global_rank: row.global_rank ?? 0,
+      current_accuracy: numberOr(potential.current_accuracy),
+      potential_accuracy: numberOr(potential.potential_accuracy),
+      lost_in_top: numberOr(potential.lost_in_top),
     },
     lost_scores: shownRows.slice(page.offset, page.offset + page.limit).map(({ row: lost, index }) => lostScore(lost, files.get(index) ?? null)),
     total_count: shownRows.length,
     verified: row.status === "verified",
   };
+  if (page.potential) {
+    const top = Array.isArray(potential.rows) ? potential.rows : [];
+    body.potential_top = top.flatMap((value) => {
+      const entry = rowOf(value);
+      return entry ? [potentialRow(entry)] : [];
+    });
+  }
+  return body;
 }
 
 const ROW = "SELECT s.id, s.osu_id, a.username, s.made_at, s.visibility, s.status, s.current_pp, s.potential_pp, s.lost_pp, s.global_rank, s.lost_total, s.lost_ranked FROM submissions s JOIN accounts a ON a.osu_id = s.osu_id";

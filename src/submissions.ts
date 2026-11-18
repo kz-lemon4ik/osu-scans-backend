@@ -22,9 +22,9 @@ const ROW_TEXTS = ["mods", "grade", "status", "artist", "title", "version", "cre
 const HIT_COUNTS = ["n300", "n100", "n50", "misses"];
 const ROW_WHOLES = ["score", "kept_score", "max_combo"];
 const MD5 = /^[0-9a-f]{32}$/;
-const GRADES = new Set(["XH", "X", "SH", "S", "A", "B", "C", "D"]);
-const MAP_STATUSES = new Set(["ranked", "approved", "qualified", "loved", "pending", "wip", "graveyard", "unknown"]);
-const MODS = /^(?:[A-Z][A-Z0-9])*$/;
+export const GRADES = new Set(["XH", "X", "SH", "S", "A", "B", "C", "D"]);
+export const MAP_STATUSES = new Set(["ranked", "approved", "qualified", "loved", "pending", "wip", "graveyard", "unknown"]);
+export const MODS = /^(?:[A-Z][A-Z0-9])*$/;
 
 export interface Potential {
   current_pp: number;

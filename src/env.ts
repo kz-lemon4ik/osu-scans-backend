@@ -4,6 +4,7 @@ export interface Env {
   DB: D1Database;
   GATE: DurableObjectNamespace<OsuGate>;
   SUBMISSIONS: R2Bucket;
+  RELEASES: R2Bucket;
   CHECKER: Fetcher;
   TGBOT: Fetcher;
   NOTIFY_SECRET: string;

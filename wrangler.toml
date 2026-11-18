@@ -27,6 +27,10 @@ crons = ["* * * * *", "17 4 * * *"]
 binding = "SUBMISSIONS"
 bucket_name = "lost-scores-submissions"
 
+[[r2_buckets]]
+binding = "RELEASES"
+bucket_name = "lost-scores-releases"
+
 [[d1_databases]]
 binding = "DB"
 database_name = "lost-scores"

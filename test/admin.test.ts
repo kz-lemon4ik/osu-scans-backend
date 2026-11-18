@@ -34,7 +34,9 @@ describe("admin panel", () => {
   it("does not exist for guests, other players or the program's tokens", async () => {
     const other = await cookie(5);
     const app = await bearer(ADMIN);
-    for (const headers of [{}, { cookie: other }, app]) {
+    const appToken = app.authorization.slice("Bearer ".length);
+    const web = await cookie(ADMIN);
+    for (const headers of [{}, { cookie: other }, app, { cookie: `lost_scores_session=${appToken}` }, { cookie: web, ...app }]) {
       for (const path of ["me", "scans", "log", "scans/abcdefgh"]) {
         expect((await SELF.fetch(`https://api.test/api/admin/${path}`, { headers })).status, path).toBe(404);
       }

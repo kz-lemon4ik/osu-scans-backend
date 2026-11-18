@@ -41,10 +41,14 @@ function gain(osuId: number, current: number, potential: number, made = 1_790_00
   });
 }
 
-async function table(): Promise<Record<string, unknown>[]> {
-  const response = await SELF.fetch("https://api.test/api/submissions/list");
+async function hall(query = ""): Promise<{ total: number; rows: Record<string, unknown>[] }> {
+  const response = await SELF.fetch(`https://api.test/api/submissions/list${query}`);
   expect(response.status).toBe(200);
   return response.json();
+}
+
+async function table(query = ""): Promise<Record<string, unknown>[]> {
+  return (await hall(query)).rows;
 }
 
 describe("hall of fame", () => {
@@ -64,21 +68,25 @@ describe("hall of fame", () => {
       {
         username: "Alpha",
         user_id: 1,
+        place: 1,
         scan_date: new Date(1_790_000_100 * 1000).toISOString(),
         lost_scores_count: 2,
         total_pp_gain: 100,
         current_pp: 1000,
         potential_pp: 1100,
+        global_rank: 101,
         verified: false,
       },
       {
         username: "Beta",
         user_id: 2,
+        place: 2,
         scan_date: new Date(1_790_000_000 * 1000).toISOString(),
         lost_scores_count: 2,
         total_pp_gain: 50,
         current_pp: 2000,
         potential_pp: 2050,
+        global_rank: 102,
         verified: true,
       },
     ]);
@@ -135,6 +143,7 @@ describe("hall of fame", () => {
       ],
       total_count: 3,
       verified: false,
+      hall_rank: 1,
     });
     const all = await (await SELF.fetch("https://api.test/api/submissions/Synthetic?limit=500")).json<{ lost_scores: unknown[] }>();
     expect(all.lost_scores).toHaveLength(3);

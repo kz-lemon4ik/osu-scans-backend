@@ -326,14 +326,16 @@ export async function setVisibility(
     return json({ error: "no_potential_top" }, 409);
   }
   if (visibility === "private") {
-    return json(
-      await env.DB.prepare("UPDATE submissions SET visibility = 'private' WHERE id = ? RETURNING id, visibility, status").bind(id).first<Answer>(),
-    );
+    const [hidden] = await env.DB.batch<Answer>([
+      env.DB.prepare("UPDATE submissions SET visibility = 'private', plays_at = NULL WHERE id = ? RETURNING id, visibility, status").bind(id),
+      env.DB.prepare("DELETE FROM lost_plays WHERE submission_id = ?").bind(id),
+    ]);
+    return json(hidden.results[0] ?? null);
   }
   const known = await snapshot((path) => gateOf(env).peek(path), osuId);
   const facts = Object.keys(known).length > 0 ? JSON.stringify(known) : null;
   const [published] = await env.DB.batch<Answer>([
-    env.DB.prepare("UPDATE submissions SET visibility = 'public', published_at = ? WHERE id = ? RETURNING id, visibility, status").bind(nowS, id),
+    env.DB.prepare("UPDATE submissions SET visibility = 'public', published_at = ?, plays_at = NULL WHERE id = ? RETURNING id, visibility, status").bind(nowS, id),
     env.DB.prepare(
       "INSERT INTO checks (submission_id, queued_at, facts) SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM submissions WHERE id = ? AND visibility = 'public') ON CONFLICT(submission_id) DO UPDATE SET queued_at = excluded.queued_at, facts = excluded.facts, attempts = 0 WHERE checks.verdict IS NULL",
     ).bind(id, nowS, facts, id),
@@ -361,6 +363,7 @@ export async function erase(env: Env, id: string, osuId: number): Promise<void> 
   const [, unlinked] = await env.DB.batch<{ sha256: string }>([
     env.DB.prepare("DELETE FROM checks WHERE submission_id = ?").bind(id),
     env.DB.prepare("DELETE FROM submission_replays WHERE submission_id = ? RETURNING sha256").bind(id),
+    env.DB.prepare("DELETE FROM lost_plays WHERE submission_id = ?").bind(id),
     env.DB.prepare("DELETE FROM submissions WHERE id = ? AND osu_id = ?").bind(id, osuId),
   ]);
   await forgetUnused(

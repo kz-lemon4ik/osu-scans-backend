@@ -7,6 +7,7 @@ import { reportStalled, runChecks } from "./checks";
 import { attach, serve } from "./replays";
 import { listOwn, removeOwn, setVisibility, submit } from "./submissions";
 import { one, ownForSite, pageOf, player, table } from "./hall";
+import { fillPlays, plays } from "./plays";
 import { checkFormula } from "./formula";
 import { DAILY, sweep } from "./sweep";
 
@@ -143,7 +144,10 @@ export default {
       return request.method === "GET" ? listOwn(request, env, nowS) : json({ error: "method_not_allowed" }, 405, { allow: "GET, POST" });
     }
     if (url.pathname === "/api/submissions/list") {
-      return request.method === "GET" ? table(env) : json({ error: "method_not_allowed" }, 405, { allow: "GET" });
+      return request.method === "GET" ? table(env, url) : json({ error: "method_not_allowed" }, 405, { allow: "GET" });
+    }
+    if (url.pathname === "/api/plays") {
+      return request.method === "GET" ? plays(env, url) : json({ error: "method_not_allowed" }, 405, { allow: "GET" });
     }
     if (url.pathname === "/api/user/submissions") {
       return request.method === "GET" ? ownForSite(request, env, nowS) : json({ error: "method_not_allowed" }, 405, { allow: "GET" });
@@ -228,7 +232,9 @@ export default {
   async scheduled(controller, env, ctx): Promise<void> {
     const nowS = Math.floor(Date.now() / 1000);
     ctx.waitUntil(
-      controller.cron === DAILY ? Promise.all([sweep(env, nowS), reportStalled(env, nowS), checkFormula(env, nowS)]) : runChecks(env, nowS),
+      controller.cron === DAILY
+        ? Promise.all([sweep(env, nowS), reportStalled(env, nowS), checkFormula(env, nowS)])
+        : Promise.all([runChecks(env, nowS), fillPlays(env, nowS)]),
     );
   },
 } satisfies ExportedHandler<Env>;

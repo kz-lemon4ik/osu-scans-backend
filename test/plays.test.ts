@@ -115,7 +115,7 @@ describe("lost plays across players", () => {
 });
 
 describe("hall of copium pages", () => {
-  it("pages every player with places, finds players by id and lists notable ranks", async () => {
+  it("pages every player with places, finds players by id and lists the verified global top 50", async () => {
     for (const [osuId, gain, rank] of [
       [1, 100, 5000],
       [2, 300, 40],
@@ -135,10 +135,7 @@ describe("hall of copium pages", () => {
       [2, 1],
       [4, 4],
     ]);
-    expect((await hall("?notable=1")).rows.map((row) => [row.user_id, row.global_rank])).toEqual([
-      [2, 40],
-      [3, 900],
-    ]);
+    expect((await hall("?notable=1")).rows.map((row) => [row.user_id, row.global_rank])).toEqual([[2, 40]]);
     const page = await (await SELF.fetch("https://api.test/api/submissions/3")).json<{ hall_rank: number }>();
     expect(page.hall_rank).toBe(2);
   });

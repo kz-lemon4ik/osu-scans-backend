@@ -7,7 +7,7 @@ import { GRADES, MODS, TOP_ROWS, json, ownList, type SavedScan } from "./submiss
 const PAGE = 50;
 const MAX_PAGE = 100;
 const MAX_IDS = 50;
-const NOTABLE_RANK = 1000;
+const NOTABLE_RANK = 50;
 const NOTABLE = 12;
 const SHOWN = "s.visibility = 'public' AND s.status IN ('unverified', 'verified')";
 const LATEST = `${SHOWN} AND s.id = (SELECT t.id FROM submissions t WHERE t.osu_id = s.osu_id AND t.visibility = 'public' AND t.status IN ('unverified', 'verified') ORDER BY t.created_at DESC, t.id DESC LIMIT 1)`;

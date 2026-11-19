@@ -264,3 +264,52 @@ describe("odd stored data", () => {
     expect(page.summary_stats).toMatchObject({ lost_scores_found: 2, lost_scores_total: 4 });
   });
 });
+
+describe("the owner's actions on the site", () => {
+  const site = { origin: "https://site.test" };
+
+  async function webCookie(osuId: number): Promise<string> {
+    return `__Host-lost_scores_session=${await createSession(env.DB, osuId, "web", nowS())}`;
+  }
+
+  function act(id: string, method: "POST" | "DELETE", headers: Record<string, string>): Promise<Response> {
+    const path = method === "POST" ? `${id}/unpublish` : id;
+    return SELF.fetch(`https://api.test/api/user/submissions/${path}`, { method, headers });
+  }
+
+  it("takes a published scan out of the Hall and keeps it in the owner's list", async () => {
+    await account(7, "Synthetic");
+    const id = await scanFor(7, scanOf(7));
+    expect((await SELF.fetch(`https://api.test/api/submission/${id}`)).status).toBe(200);
+    const cookie = await webCookie(7);
+    const response = await act(id, "POST", { cookie, ...site });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ id, visibility: "private" });
+    expect((await SELF.fetch(`https://api.test/api/submission/${id}`)).status).toBe(404);
+    const own = await SELF.fetch("https://api.test/api/user/submissions", { headers: { cookie } });
+    expect((await own.json<{ id: string; visibility: string }[]>()).map((item) => [item.id, item.visibility])).toEqual([[id, "private"]]);
+  });
+
+  it("deletes the owner's scan", async () => {
+    await account(7, "Synthetic");
+    const id = await scanFor(7, scanOf(7));
+    const cookie = await webCookie(7);
+    expect((await act(id, "DELETE", { cookie, ...site })).status).toBe(204);
+    expect((await SELF.fetch(`https://api.test/api/submission/${id}`, { headers: { cookie } })).status).toBe(404);
+    const left = await env.DB.prepare("SELECT COUNT(*) AS n FROM submissions WHERE id = ?").bind(id).first<{ n: number }>();
+    expect(left?.n).toBe(0);
+  });
+
+  it("refuses without the site's origin, for a stranger, for an app token and without a login", async () => {
+    await account(7, "Synthetic");
+    await account(8, "Stranger");
+    const id = await scanFor(7, scanOf(7));
+    const cookie = await webCookie(7);
+    expect((await act(id, "DELETE", { cookie })).status).toBe(403);
+    expect((await act(id, "DELETE", { cookie, origin: "https://evil.test" })).status).toBe(403);
+    expect((await act(id, "DELETE", { cookie: await webCookie(8), ...site })).status).toBe(404);
+    expect((await act(id, "DELETE", { ...(await bearer(7)), ...site })).status).toBe(403);
+    expect((await act(id, "POST", { ...site })).status).toBe(401);
+    expect((await SELF.fetch(`https://api.test/api/submission/${id}`)).status).toBe(200);
+  });
+});

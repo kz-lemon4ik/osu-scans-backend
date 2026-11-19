@@ -57,6 +57,18 @@ export function sessionOf(request: Request, db: D1Database, nowS: number): Promi
   return accountOf(tokenOf(request), db, nowS);
 }
 
+export async function webSessionOf(request: Request, db: D1Database, nowS: number): Promise<number | null> {
+  const token = cookieOf(request, COOKIE);
+  if (!token || request.headers.has("authorization")) {
+    return null;
+  }
+  const row = await db
+    .prepare("SELECT osu_id FROM sessions WHERE token_hash = ? AND kind = 'web' AND expires_at > ?")
+    .bind(await sha256Hex(token), nowS)
+    .first<{ osu_id: number }>();
+  return row?.osu_id ?? null;
+}
+
 export async function accountOf(token: string | null, db: D1Database, nowS: number): Promise<number | null> {
   if (!token) {
     return null;

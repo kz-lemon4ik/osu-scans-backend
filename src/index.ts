@@ -5,7 +5,7 @@ import { MAX_BODY, lookUp, mapsBody, parseMapsRequest, readLimited } from "./map
 import { callback, logout, preflight, redeem, startAppLogin, startLogin, whoAmI } from "./login";
 import { reportStalled, runChecks } from "./checks";
 import { attach, serve } from "./replays";
-import { listOwn, removeOwn, setVisibility, submit } from "./submissions";
+import { listOwn, ownOnSite, removeOwn, setVisibility, submit } from "./submissions";
 import { one, ownForSite, pageOf, player, table } from "./hall";
 import { fillPlays, plays } from "./plays";
 import { release } from "./releases";
@@ -159,6 +159,14 @@ export default {
     }
     if (url.pathname === "/api/user/submissions") {
       return request.method === "GET" ? ownForSite(request, env, nowS) : json({ error: "method_not_allowed" }, 405, { allow: "GET" });
+    }
+    const mine = url.pathname.match(/^\/api\/user\/submissions\/([A-Za-z0-9_-]{22})(\/unpublish)?$/);
+    if (mine) {
+      const [, id, unpublish] = mine;
+      if (unpublish) {
+        return request.method === "POST" ? ownOnSite(request, env, nowS, id, "unpublish") : json({ error: "method_not_allowed" }, 405, { allow: "POST" });
+      }
+      return request.method === "DELETE" ? ownOnSite(request, env, nowS, id, "delete") : json({ error: "method_not_allowed" }, 405, { allow: "DELETE" });
     }
     const single = url.pathname.match(/^\/api\/submission\/([A-Za-z0-9_-]{22})$/);
     if (single) {

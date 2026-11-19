@@ -1,4 +1,4 @@
-import { cookieOf, COOKIE, settings, sha256Hex } from "./auth";
+import { settings, webSessionOf } from "./auth";
 import type { Env } from "./env";
 import { forgetUnused } from "./replays";
 import { json } from "./submissions";
@@ -23,14 +23,8 @@ function admins(env: Env): Set<number> {
 }
 
 async function adminOf(request: Request, env: Env, nowS: number): Promise<number | null> {
-  const token = cookieOf(request, COOKIE);
-  if (!token || request.headers.has("authorization")) {
-    return null;
-  }
-  const row = await env.DB.prepare("SELECT osu_id FROM sessions WHERE token_hash = ? AND kind = 'web' AND expires_at > ?")
-    .bind(await sha256Hex(token), nowS)
-    .first<{ osu_id: number }>();
-  return row && admins(env).has(row.osu_id) ? row.osu_id : null;
+  const osuId = await webSessionOf(request, env.DB, nowS);
+  return osuId !== null && admins(env).has(osuId) ? osuId : null;
 }
 
 function note(env: Env, nowS: number, osuId: number, action: string, id: string | null, detail: string | null): D1PreparedStatement {

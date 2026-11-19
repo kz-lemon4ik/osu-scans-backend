@@ -1,4 +1,4 @@
-import { accountOf, bearerOf, randomToken, sha256Hex } from "./auth";
+import { accountOf, bearerOf, randomToken, settings, sha256Hex, webSessionOf } from "./auth";
 import type { Env } from "./env";
 import { snapshot } from "./facts";
 import { gateOf } from "./gate";
@@ -316,21 +316,17 @@ export async function setVisibility(
   if (osuId === null) {
     return json({ error: "login_required" }, 401);
   }
+  if (visibility === "private") {
+    return unpublishOwn(env, osuId, id);
+  }
   const row = await env.DB.prepare("SELECT lost_pp FROM submissions WHERE id = ? AND osu_id = ?")
     .bind(id, osuId)
     .first<{ lost_pp: number | null }>();
   if (!row) {
     return json({ error: "not_found" }, 404);
   }
-  if (visibility === "public" && row.lost_pp === null) {
+  if (row.lost_pp === null) {
     return json({ error: "no_potential_top" }, 409);
-  }
-  if (visibility === "private") {
-    const [hidden] = await env.DB.batch<Answer>([
-      env.DB.prepare("UPDATE submissions SET visibility = 'private', plays_at = NULL WHERE id = ? RETURNING id, visibility, status").bind(id),
-      env.DB.prepare("DELETE FROM lost_plays WHERE submission_id = ?").bind(id),
-    ]);
-    return json(hidden.results[0] ?? null);
   }
   const known = await snapshot((path) => gateOf(env).peek(path), osuId);
   const facts = Object.keys(known).length > 0 ? JSON.stringify(known) : null;
@@ -348,6 +344,33 @@ export async function removeOwn(request: Request, env: Env, nowS: number, id: st
   if (osuId === null) {
     return json({ error: "login_required" }, 401);
   }
+  return deleteOwn(env, osuId, id);
+}
+
+export async function ownOnSite(request: Request, env: Env, nowS: number, id: string, action: "unpublish" | "delete"): Promise<Response> {
+  if (request.headers.get("origin") !== settings(env).site || request.headers.has("authorization")) {
+    return json({ error: "forbidden" }, 403);
+  }
+  const osuId = await webSessionOf(request, env.DB, nowS);
+  if (osuId === null) {
+    return json({ error: "login_required" }, 401);
+  }
+  return action === "unpublish" ? unpublishOwn(env, osuId, id) : deleteOwn(env, osuId, id);
+}
+
+async function unpublishOwn(env: Env, osuId: number, id: string): Promise<Response> {
+  const owned = await env.DB.prepare("SELECT 1 FROM submissions WHERE id = ? AND osu_id = ?").bind(id, osuId).first();
+  if (!owned) {
+    return json({ error: "not_found" }, 404);
+  }
+  const [hidden] = await env.DB.batch<Answer>([
+    env.DB.prepare("UPDATE submissions SET visibility = 'private', plays_at = NULL WHERE id = ? RETURNING id, visibility, status").bind(id),
+    env.DB.prepare("DELETE FROM lost_plays WHERE submission_id = ?").bind(id),
+  ]);
+  return json(hidden.results[0] ?? null);
+}
+
+async function deleteOwn(env: Env, osuId: number, id: string): Promise<Response> {
   const hidden = await env.DB.prepare("UPDATE submissions SET visibility = 'private' WHERE id = ? AND osu_id = ? RETURNING id")
     .bind(id, osuId)
     .first();

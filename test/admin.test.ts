@@ -63,6 +63,26 @@ describe("admin panel", () => {
     expect(await hallIds()).toEqual([11]);
   });
 
+  it("clears the flag of a scan the admin marks verified and keeps the others", async () => {
+    const id = await published(12);
+    await env.DB.batch([
+      env.DB.prepare("UPDATE checks SET verdict = 'flagged', notes = '[]', attempts = 1 WHERE submission_id = ?").bind(id),
+      env.DB.prepare("INSERT INTO scan_flags (submission_id, osu_id, at) VALUES (?, 12, 1)").bind(id),
+      env.DB.prepare("INSERT INTO scan_flags (submission_id, osu_id, at) VALUES ('deleted-earlier', 12, 1)"),
+    ]);
+    const admin = await cookie(ADMIN);
+    const flags = async () =>
+      (await (await SELF.fetch(`https://api.test/api/admin/scans/${id}`, { headers: { cookie: admin } })).json<{ flags: number }>()).flags;
+    expect(await flags()).toBe(2);
+    const answer = await SELF.fetch(`https://api.test/api/admin/scans/${id}/status`, {
+      method: "POST",
+      headers: { cookie: admin, origin: SITE, "content-type": "application/json" },
+      body: JSON.stringify({ status: "verified" }),
+    });
+    expect(answer.status).toBe(200);
+    expect(await flags()).toBe(1);
+  });
+
   it("hides a scan from the Hall, brings it back for a new check and keeps a log", async () => {
     const id = await published(12);
     await env.DB.prepare("UPDATE checks SET verdict = 'flagged', notes = '[]', attempts = 1 WHERE submission_id = ?").bind(id).run();

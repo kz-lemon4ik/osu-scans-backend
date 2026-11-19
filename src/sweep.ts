@@ -10,6 +10,7 @@ const HOUR_S = 3600;
 const VALUES_PER_QUERY = 90;
 const LIST_LIMIT = 1000;
 const PRIVATE_KEPT = 20;
+const FLAG_KEPT_S = 2 * 365 * 24 * 3600;
 const ERASED_PER_RUN = 500;
 
 async function present(env: Env, sql: string, values: string[]): Promise<Set<string>> {
@@ -55,6 +56,7 @@ export async function sweep(env: Env, nowS: number): Promise<void> {
     env.DB.prepare("DELETE FROM sessions WHERE expires_at <= ?").bind(nowS),
     env.DB.prepare("DELETE FROM logins WHERE created_at <= ?").bind(nowS - LOGIN_TTL_S),
     env.DB.prepare("DELETE FROM submission_log WHERE at <= ?").bind(nowS - HOUR_S),
+    env.DB.prepare("DELETE FROM scan_flags WHERE at <= ?").bind(nowS - FLAG_KEPT_S),
   ]);
   await trimPrivate(env);
   const beforeS = nowS - SETTLE_S;

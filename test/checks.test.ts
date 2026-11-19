@@ -56,6 +56,10 @@ async function checkOf(id: string) {
     .first<{ attempts: number; verdict: string | null; notes: string | null; checked_at: number | null }>();
 }
 
+async function flagsOf(osuId: number): Promise<number> {
+  return (await env.DB.prepare("SELECT COUNT(*) AS count FROM scan_flags WHERE osu_id = ?").bind(osuId).first<{ count: number }>())?.count ?? 0;
+}
+
 async function statusOf(id: string): Promise<string | undefined> {
   return (await env.DB.prepare("SELECT status FROM submissions WHERE id = ?").bind(id).first<{ status: string }>())?.status;
 }
@@ -590,21 +594,32 @@ describe("checks", () => {
     const flagging = checker(() => ({ verdict: "flagged", notes: [note] }));
     await runChecks(flagging.env, nowS());
     expect((await SELF.fetch(`https://api.test/api/v1/submissions/${first.id}`, { method: "DELETE", headers: first.headers })).status).toBe(204);
-    expect(await env.DB.prepare("SELECT flagged FROM account_flags WHERE osu_id = 7").first()).toEqual({ flagged: 1 });
+    expect(await flagsOf(7)).toBe(1);
     await env.DB.prepare("UPDATE submission_log SET at = at - 7200").run();
     const second = await published(7);
     const run = checker(() => passed);
     await runChecks(run.env, nowS() + 60);
     expect((run.calls[0].submission as { flagged: number }).flagged).toBe(1);
     expect(await statusOf(second.id)).toBe("verified");
-    expect(await env.DB.prepare("SELECT flagged FROM account_flags WHERE osu_id = 7").first()).toEqual({ flagged: 1 });
+    expect(await flagsOf(7)).toBe(1);
     const other = await published(8);
     const failing = checker(() => new Response("down", { status: 500 }));
     for (let attempt = 0; attempt < 5; attempt++) {
       await runChecks(failing.env, nowS() + 120 + attempt * 3600);
     }
     expect(await checkOf(other.id)).toMatchObject({ verdict: "failed" });
-    expect(await env.DB.prepare("SELECT flagged FROM account_flags WHERE osu_id = 8").first()).toBeNull();
+    expect(await flagsOf(8)).toBe(0);
+  });
+
+  it("counts a scan flagged twice once and leaves its own flag out of its recheck", async () => {
+    const scan = await published(7);
+    const note = { code: "no_overwrite", beatmap_id: 1, flag: true, detail: "x" };
+    await runChecks(checker(() => ({ verdict: "flagged", notes: [note] })).env, nowS());
+    await env.DB.prepare("UPDATE checks SET verdict = NULL, attempts = 0 WHERE submission_id = ?").bind(scan.id).run();
+    const again = checker(() => ({ verdict: "flagged", notes: [note] }));
+    await runChecks(again.env, nowS() + 60);
+    expect((again.calls[0].submission as { flagged: number }).flagged).toBe(0);
+    expect(await flagsOf(7)).toBe(1);
   });
 
   it("a profile or best page osu! answers in a form nobody can read counts as a failed attempt", async () => {

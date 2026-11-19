@@ -46,4 +46,14 @@ describe("the daily sweep", () => {
     expect((await env.SUBMISSIONS.list({ prefix: "submissions/" })).objects).toHaveLength(23);
     expect((await env.DB.prepare("SELECT COUNT(*) AS count FROM submission_log").first<{ count: number }>())?.count).toBe(1);
   });
+
+  it("forgets a flagged check two years after it happened", async () => {
+    const now = nowS();
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO scan_flags (submission_id, osu_id, at) VALUES ('old', 7, ?)").bind(now - 2 * 365 * 24 * 3600 - 1),
+      env.DB.prepare("INSERT INTO scan_flags (submission_id, osu_id, at) VALUES ('new', 7, ?)").bind(now - 3600),
+    ]);
+    await sweep(env, now);
+    expect((await env.DB.prepare("SELECT submission_id FROM scan_flags").all()).results).toEqual([{ submission_id: "new" }]);
+  });
 });

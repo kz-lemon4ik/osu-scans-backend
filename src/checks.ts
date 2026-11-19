@@ -127,7 +127,7 @@ async function settle(env: Env, id: string, answer: Verdict, nowS: number): Prom
   } else {
     statements.push(
       env.DB.prepare(
-        "INSERT INTO account_flags (osu_id, flagged, last_at) SELECT osu_id, 1, ? FROM submissions WHERE id = ? ON CONFLICT(osu_id) DO UPDATE SET flagged = flagged + 1, last_at = excluded.last_at",
+        "INSERT INTO scan_flags (submission_id, osu_id, at) SELECT id, osu_id, ? FROM submissions WHERE id = ? ON CONFLICT(submission_id) DO UPDATE SET at = excluded.at",
       ).bind(nowS, id),
     );
   }
@@ -194,7 +194,7 @@ export async function runChecks(env: Env, nowS: number): Promise<void> {
 
 async function runOne(env: Env, nowS: number): Promise<boolean> {
   const waiting = await env.DB.prepare(
-    "SELECT c.submission_id, c.attempts, c.facts, COALESCE(f.flagged, 0) AS flagged, s.osu_id, s.made_at, s.app, s.formula FROM checks c JOIN submissions s ON s.id = c.submission_id LEFT JOIN account_flags f ON f.osu_id = s.osu_id WHERE c.verdict IS NULL AND s.visibility = 'public' AND s.status = 'unverified' AND c.queued_at <= ? ORDER BY c.queued_at, c.submission_id LIMIT 1",
+    "SELECT c.submission_id, c.attempts, c.facts, (SELECT COUNT(*) FROM scan_flags f WHERE f.osu_id = s.osu_id AND f.submission_id <> s.id) AS flagged, s.osu_id, s.made_at, s.app, s.formula FROM checks c JOIN submissions s ON s.id = c.submission_id WHERE c.verdict IS NULL AND s.visibility = 'public' AND s.status = 'unverified' AND c.queued_at <= ? ORDER BY c.queued_at, c.submission_id LIMIT 1",
   )
     .bind(nowS)
     .first<Waiting>();

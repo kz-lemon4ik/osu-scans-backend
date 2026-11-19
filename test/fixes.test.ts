@@ -94,6 +94,15 @@ describe("the fix list", () => {
     expect(await listOf(8)).toEqual([]);
   });
 
+  it("waits until a published scan passes its check before reading it", async () => {
+    const id = await publish(7, scanWith(7, [1, 2]), "unverified");
+    await trackProgress(env, nowS());
+    expect(await listOf(7)).toEqual([]);
+    await env.DB.prepare("UPDATE submissions SET status = 'verified' WHERE id = ?").bind(id).run();
+    await trackProgress(env, nowS());
+    expect(await listOf(7)).toHaveLength(2);
+  });
+
   it("does not let a scan that fails to save block the scans after it", async () => {
     const broken = await publish(7, scanWith(7, [1, 2]));
     await publish(8, scanWith(8, [3]));

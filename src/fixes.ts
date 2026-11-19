@@ -49,7 +49,7 @@ async function trackScan(env: Env, osuId: number, scan: SavedScan): Promise<D1Pr
 
 export async function trackProgress(env: Env, nowS: number): Promise<void> {
   const { results } = await env.DB.prepare(
-    "SELECT id, osu_id FROM submissions WHERE visibility = 'public' AND status IN ('unverified', 'verified') AND progress_at IS NULL ORDER BY published_at, id LIMIT ?",
+    "SELECT id, osu_id FROM submissions WHERE visibility = 'public' AND status = 'verified' AND progress_at IS NULL ORDER BY published_at, id LIMIT ?",
   )
     .bind(TRACKED_PER_TICK)
     .all<{ id: string; osu_id: number }>();

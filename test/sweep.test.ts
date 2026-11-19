@@ -19,7 +19,7 @@ describe("the daily sweep", () => {
     expect(await env.DB.prepare("SELECT state FROM logins").all()).toMatchObject({ results: [{ state: "fresh" }] });
   });
 
-  it("keeps the twenty newest private scans of each player and every published one", async () => {
+  it("keeps the twenty newest private scans of each player, every published one and every unpublished one", async () => {
     const owner = await bearer(7);
     const send = (osuId: number, headers: Record<string, string>, made: number) =>
       SELF.fetch("https://api.test/api/v1/submissions", {
@@ -34,15 +34,16 @@ describe("the daily sweep", () => {
       await env.DB.prepare("UPDATE submissions SET created_at = created_at - 1 WHERE osu_id = 7").run();
     }
     await env.DB.prepare("UPDATE submissions SET visibility = 'public' WHERE id = ?").bind(ids[0]).run();
+    await env.DB.prepare("UPDATE submissions SET published_at = 1 WHERE id = ?").bind(ids[2]).run();
     const other = (await send(8, await bearer(8), 1_790_000_000)).id;
     await sweep(env, nowS());
     const left = (await env.DB.prepare("SELECT id FROM submissions").all<{ id: string }>()).results.map((row) => row.id);
-    expect(left).toHaveLength(22);
+    expect(left).toHaveLength(23);
     expect(left).toContain(ids[0]);
+    expect(left).toContain(ids[2]);
     expect(left).toContain(other);
     expect(left).not.toContain(ids[1]);
-    expect(left).not.toContain(ids[2]);
-    expect((await env.SUBMISSIONS.list({ prefix: "submissions/" })).objects).toHaveLength(22);
+    expect((await env.SUBMISSIONS.list({ prefix: "submissions/" })).objects).toHaveLength(23);
     expect((await env.DB.prepare("SELECT COUNT(*) AS count FROM submission_log").first<{ count: number }>())?.count).toBe(1);
   });
 });

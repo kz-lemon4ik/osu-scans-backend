@@ -41,7 +41,7 @@ async function strays(env: Env, prefix: string, beforeS: number, known: (keys: s
 
 async function trimPrivate(env: Env): Promise<void> {
   const { results } = await env.DB.prepare(
-    "SELECT id, osu_id FROM (SELECT id, osu_id, ROW_NUMBER() OVER (PARTITION BY osu_id ORDER BY created_at DESC, id DESC) AS place FROM submissions WHERE visibility = 'private') WHERE place > ? LIMIT ?",
+    "SELECT id, osu_id FROM (SELECT id, osu_id, ROW_NUMBER() OVER (PARTITION BY osu_id ORDER BY created_at DESC, id DESC) AS place FROM submissions WHERE visibility = 'private' AND published_at IS NULL) WHERE place > ? LIMIT ?",
   )
     .bind(PRIVATE_KEPT, ERASED_PER_RUN)
     .all<{ id: string; osu_id: number }>();

@@ -1,4 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
+import { sha256Hex } from "./auth";
 import type { Env } from "./env";
 import { type Token, getApi, requestToken } from "./osu";
 import { record, slotDelay } from "./window";
@@ -105,6 +106,7 @@ export class OsuGate extends DurableObject<Env> {
   private unsaved = 0;
   private logins: number[] = [];
   private loginsByAddress = new Map<string, number[]>();
+  private salt = crypto.randomUUID();
   private running = false;
   private playerCalls = new Map<string, number[]>();
 
@@ -167,9 +169,10 @@ export class OsuGate extends DurableObject<Env> {
     return { kind: "queued", retryAfter: this.retryAfter(source, Date.now(), rate) };
   }
 
-  async login(address: string): Promise<boolean> {
+  async login(ip: string): Promise<boolean> {
     const { rate } = limits(this.env);
     const now = Date.now();
+    const address = await sha256Hex(`${this.salt}|${ip}`);
     this.logins = this.logins.filter((at) => at > now - MINUTE_MS);
     const recent = this.recentLogins(address, now);
     if (

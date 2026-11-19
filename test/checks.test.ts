@@ -284,6 +284,18 @@ describe("checks", () => {
     expect(await statusOf(second.id)).toBe("verified");
   });
 
+  it("a failing progress job does not cut the checks of the same tick short", async () => {
+    const first = await published(7);
+    const second = await published(8);
+    await env.DB.exec("ALTER TABLE fix_list RENAME TO fix_list_away");
+    const jobs: Promise<unknown>[] = [];
+    const ctx = { waitUntil: (job: Promise<unknown>) => void jobs.push(job), passThroughOnException: () => undefined } as unknown as ExecutionContext;
+    await worker.scheduled(createScheduledController({ cron: "* * * * *" }), env, ctx);
+    await expect(Promise.all(jobs)).rejects.toThrow();
+    expect(await statusOf(first.id)).toBe("verified");
+    expect(await statusOf(second.id)).toBe("verified");
+  });
+
   it("oversized notes are stored short and the next check runs", async () => {
     const first = await published(7);
     const second = await published(8);

@@ -116,6 +116,13 @@ function loginRequired(): Response {
   return json({ error: "login_required" }, 401);
 }
 
+async function runAll(jobs: Promise<unknown>[]): Promise<void> {
+  const failed = (await Promise.allSettled(jobs)).filter((result): result is PromiseRejectedResult => result.status === "rejected");
+  if (failed.length > 0) {
+    throw new AggregateError(failed.map((result) => result.reason), "scheduled jobs failed");
+  }
+}
+
 export default {
   async fetch(request, env, ctx): Promise<Response> {
     const url = new URL(request.url);
@@ -255,9 +262,11 @@ export default {
   async scheduled(controller, env, ctx): Promise<void> {
     const nowS = Math.floor(Date.now() / 1000);
     ctx.waitUntil(
-      controller.cron === DAILY
-        ? Promise.all([sweep(env, nowS), reportStalled(env, nowS), checkFormula(env, nowS), queueRecheck(env)])
-        : Promise.all([runChecks(env, nowS), fillPlays(env, nowS), trackProgress(env, nowS).then(() => checkProgress(env, nowS))]),
+      runAll(
+        controller.cron === DAILY
+          ? [sweep(env, nowS), reportStalled(env, nowS), checkFormula(env, nowS), queueRecheck(env)]
+          : [runChecks(env, nowS), fillPlays(env, nowS), trackProgress(env, nowS).then(() => checkProgress(env, nowS))],
+      ),
     );
   },
 } satisfies ExportedHandler<Env>;

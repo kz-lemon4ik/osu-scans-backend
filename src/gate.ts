@@ -56,6 +56,8 @@ const QUEUE_CAP = 50_000;
 const DAY_FLUSH = 100;
 const MINUTE_MS = 60_000;
 const LOGINS_PER_MINUTE = 10;
+const LOGINS_PER_ADDRESS = 5;
+const ADDRESS_WINDOW_MS = 10 * MINUTE_MS;
 const PLAYER_CALLS_PER_MINUTE = 6;
 const LANE_FREE_SLOTS = PLAYER_HEADROOM + 10;
 const MIN_RATE = LANE_FREE_SLOTS + 2;
@@ -102,6 +104,7 @@ export class OsuGate extends DurableObject<Env> {
   private day: Day = { date: "", count: 0 };
   private unsaved = 0;
   private logins: number[] = [];
+  private loginsByAddress = new Map<string, number[]>();
   private running = false;
   private playerCalls = new Map<string, number[]>();
 
@@ -164,15 +167,33 @@ export class OsuGate extends DurableObject<Env> {
     return { kind: "queued", retryAfter: this.retryAfter(source, Date.now(), rate) };
   }
 
-  async login(): Promise<boolean> {
+  async login(address: string): Promise<boolean> {
     const { rate } = limits(this.env);
     const now = Date.now();
     this.logins = this.logins.filter((at) => at > now - MINUTE_MS);
-    if (this.logins.length >= LOGINS_PER_MINUTE || (await this.takeSlots(2, now, rate, rate)) > 0) {
+    const recent = this.recentLogins(address, now);
+    if (
+      recent.length >= LOGINS_PER_ADDRESS ||
+      this.logins.length >= LOGINS_PER_MINUTE ||
+      (await this.takeSlots(2, now, rate, rate)) > 0
+    ) {
       return false;
     }
     this.logins.push(now);
+    this.loginsByAddress.set(address, [...recent, now]);
     return true;
+  }
+
+  private recentLogins(address: string, now: number): number[] {
+    for (const [key, times] of this.loginsByAddress) {
+      const kept = times.filter((at) => at > now - ADDRESS_WINDOW_MS);
+      if (kept.length === 0) {
+        this.loginsByAddress.delete(key);
+      } else {
+        this.loginsByAddress.set(key, kept);
+      }
+    }
+    return this.loginsByAddress.get(address) ?? [];
   }
 
   async alarm(): Promise<void> {

@@ -28,10 +28,10 @@ async function startWeb(): Promise<string> {
   return remember(response);
 }
 
-function callback(params: Record<string, string>, cookie = browser.get(params.state ?? "") ?? ""): Promise<Response> {
+function callback(params: Record<string, string>, cookie = browser.get(params.state ?? "") ?? "", address?: string): Promise<Response> {
   return SELF.fetch(`https://api.test/api/auth/callback?${new URLSearchParams(params)}`, {
     redirect: "manual",
-    headers: cookie ? { cookie } : {},
+    headers: { ...(cookie ? { cookie } : {}), ...(address ? { "cf-connecting-ip": address } : {}) },
   });
 }
 
@@ -182,11 +182,24 @@ describe("site login", () => {
     }
     const answers: Record<string, string>[] = [];
     for (const [i, state] of states.entries()) {
-      answers.push(back(await callback({ code: `good${i}`, state })));
+      answers.push(back(await callback({ code: `good${i}`, state }, undefined, `198.51.100.${i}`)));
     }
     expect(answers.filter((answer) => answer.source === "web")).toHaveLength(10);
     expect(answers[10]).toEqual({ error: "busy" });
     expect(osu.calls.filter((call) => call.url.pathname === "/oauth/token")).toHaveLength(10);
+  });
+
+  it("lets one address reach osu! at most five times in ten minutes", async () => {
+    osu = osuWithProfile();
+    const answers: Record<string, string>[] = [];
+    for (let i = 0; i < 6; i++) {
+      answers.push(back(await callback({ code: `good${i}`, state: await startWeb() }, undefined, "203.0.113.7")));
+    }
+    expect(answers.slice(0, 5).every((answer) => answer.source === "web")).toBe(true);
+    expect(answers[5]).toEqual({ error: "busy" });
+    const other = back(await callback({ code: "good-other", state: await startWeb() }, undefined, "203.0.113.8"));
+    expect(other.source).toBe("web");
+    expect(osu.calls.filter((call) => call.url.pathname === "/oauth/token")).toHaveLength(6);
   });
 
   it("never sends osu! a code too long to be one", async () => {

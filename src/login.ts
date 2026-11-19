@@ -100,7 +100,7 @@ export async function callback(request: Request, env: Env, nowS: number): Promis
     await forget(env, state);
     return finish(site, pending, { error: "osu_refused" });
   }
-  if (!(await gateOf(env).login())) {
+  if (!(await gateOf(env).login(await sha256Hex(request.headers.get("cf-connecting-ip") ?? "unknown")))) {
     await forget(env, state);
     return finish(site, pending, { error: "busy" });
   }

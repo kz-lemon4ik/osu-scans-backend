@@ -1,7 +1,8 @@
-import { SELF, env } from "cloudflare:test";
+import { SELF, createExecutionContext, createScheduledController, env, waitOnExecutionContext } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { saveAccount } from "../src/auth";
-import { checkProgress, trackProgress } from "../src/fixes";
+import { checkProgress, queueRecheck, trackProgress } from "../src/fixes";
+import worker from "../src/index";
 import { bearer, fakeOsu, lostRow, publish, scanOf } from "./helpers";
 
 const nowS = () => Math.floor(Date.now() / 1000);
@@ -252,5 +253,104 @@ describe("checks with osu!", () => {
     } finally {
       osu.restore();
     }
+  });
+});
+
+function fixedRow(beatmapId: number, at: number) {
+  return env.DB.prepare(
+    "INSERT INTO fix_list (osu_id, beatmap_id, lost_pp, kept_pp, played_at, mods, play, first_at, seen_at, later, in_scan, state, fixed_at, fix) VALUES (7, ?, 201, 150, ?, '[]', ?, ?, ?, 0, 1, 'fixed', ?, ?)",
+  ).bind(
+    beatmapId,
+    beatmapId,
+    JSON.stringify({ title: `Title ${beatmapId}`, artist: "Artist", version: "Insane", creator: "Mapper", beatmapset_id: beatmapId * 10, status: "ranked", grade: "A", accuracy: 98.5 }),
+    MADE,
+    MADE,
+    at,
+    JSON.stringify({ pp: 210, ended_at: at, grade: "S", accuracy: 99.1, mods: ["HD"], fc: true, ss: false, harder: false, lazer: true }),
+  );
+}
+
+function plainRow(beatmapId: number, state: string) {
+  return env.DB.prepare(
+    "INSERT INTO fix_list (osu_id, beatmap_id, lost_pp, kept_pp, played_at, mods, play, first_at, seen_at, later, in_scan, state) VALUES (7, ?, 201, 150, ?, '[]', '{}', ?, ?, 0, 1, ?)",
+  ).bind(beatmapId, beatmapId, MADE, MADE, state);
+}
+
+async function page(query = "") {
+  const response = await SELF.fetch(`https://api.test/api/v1/progress/7${query}`);
+  expect(response.status).toBe(200);
+  return response.json<{ total: number; fixed: number; medals: { id: string; at: number | null }[]; fixes: Record<string, unknown>[]; fixes_total: number }>();
+}
+
+describe("the progress page", () => {
+  it("is public only while the player has a published scan", async () => {
+    const id = await publish(7, scanWith(7, [1]));
+    await trackProgress(env, nowS());
+    expect((await SELF.fetch("https://api.test/api/v1/progress/7")).status).toBe(200);
+    await env.DB.prepare("UPDATE submissions SET visibility = 'private' WHERE id = ?").bind(id).run();
+    expect((await SELF.fetch("https://api.test/api/v1/progress/7")).status).toBe(404);
+    await env.DB.prepare("UPDATE submissions SET visibility = 'public', status = 'hidden' WHERE id = ?").bind(id).run();
+    expect((await SELF.fetch("https://api.test/api/v1/progress/7")).status).toBe(404);
+  });
+
+  it("gives a player without ranked lost plays zeros and thirteen locked medals", async () => {
+    await publish(7, scanWith(7, [], MADE, { loved: [1, 2] }));
+    await trackProgress(env, nowS());
+    const ids = ["first", "quarter", "half", "threeQuarters", "all", "ppQuarter", "ppHalf", "biggest", "five", "oldest", "fc", "ss", "harder"];
+    expect(await page()).toEqual({ total: 0, fixed: 0, medals: ids.map((id) => ({ id, at: null })), fixes: [], fixes_total: 0 });
+  });
+
+  it("lists fixes newest first, pages them and leaves gone plays out of the totals", async () => {
+    await publish(7, scanWith(7, [9]));
+    await env.DB.batch([fixedRow(1, 10), fixedRow(2, 30), fixedRow(3, 20), plainRow(4, "open"), plainRow(5, "gone")]);
+    const first = await page("?offset=0&limit=2");
+    expect(first).toMatchObject({ total: 4, fixed: 3, fixes_total: 3 });
+    expect(first.fixes.map((fix) => fix.beatmap_id)).toEqual([2, 3]);
+    expect(first.fixes[0]).toEqual({
+      beatmap_id: 2,
+      beatmapset_id: 20,
+      title: "Title 2",
+      artist: "Artist",
+      version: "Insane",
+      creator: "Mapper",
+      status: "ranked",
+      lost_pp: 201,
+      kept_pp: 150,
+      pp: 210,
+      grade: "S",
+      accuracy: 99.1,
+      mods: ["HD"],
+      fc: true,
+      lazer: true,
+      fixed_at: 30,
+    });
+    expect(first.medals.find((medal) => medal.id === "half")?.at).toBe(20);
+    expect((await page("?offset=2&limit=2")).fixes.map((fix) => fix.beatmap_id)).toEqual([1]);
+  });
+
+  it("queues at most 300 open plays a day for a recheck, the longest-unchecked first", async () => {
+    const rows = Array.from({ length: 303 }, (_, index) => ({ beatmap_id: index + 1, checked_at: index === 0 ? null : 1000 + index }));
+    await env.DB.prepare(
+      "INSERT INTO fix_list (osu_id, beatmap_id, lost_pp, kept_pp, played_at, mods, play, first_at, seen_at, later, in_scan, state, checked_at) SELECT 7, json_extract(value, '$.beatmap_id'), 201, 150, NULL, '[]', '{}', ?, ?, 0, 1, 'open', json_extract(value, '$.checked_at') FROM json_each(?)",
+    )
+      .bind(MADE, MADE, JSON.stringify(rows))
+      .run();
+    await queueRecheck(env);
+    const open = (await env.DB.prepare("SELECT beatmap_id FROM fix_list WHERE state = 'open' ORDER BY beatmap_id").all<{ beatmap_id: number }>()).results;
+    expect(open.map((row) => row.beatmap_id)).toEqual([301, 302, 303]);
+    expect((await env.DB.prepare("SELECT COUNT(*) AS count FROM fix_list WHERE state = 'pending' AND in_scan = 1").first<{ count: number }>())?.count).toBe(300);
+  });
+
+  it("reads new scans and confirms their fixes in the same minute tick", async () => {
+    await publish(7, scanWith(7, [1], MADE, { online: [[1, 210]] }));
+    const osu = scoresAt(7, () => Response.json({ scores: [onlineScore({ pp: 210 })] }));
+    try {
+      const ctx = createExecutionContext();
+      await worker.scheduled(createScheduledController({ cron: "* * * * *" }), env, ctx);
+      await waitOnExecutionContext(ctx);
+    } finally {
+      osu.restore();
+    }
+    expect(await stateOf(7, 1)).toMatchObject({ state: "fixed", fixed_at: 1_795_608_000 });
   });
 });

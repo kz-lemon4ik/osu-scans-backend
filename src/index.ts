@@ -8,6 +8,7 @@ import { attach, serve } from "./replays";
 import { listOwn, ownOnSite, removeOwn, setVisibility, submit } from "./submissions";
 import { one, ownForSite, pageOf, player, table } from "./hall";
 import { fillPlays, plays } from "./plays";
+import { checkProgress, progressPage, queueRecheck, trackProgress } from "./fixes";
 import { release } from "./releases";
 import { admin } from "./admin";
 import { checkFormula } from "./formula";
@@ -172,6 +173,12 @@ export default {
     if (single) {
       return request.method === "GET" ? one(request, env, nowS, single[1], pageOf(url)) : json({ error: "method_not_allowed" }, 405, { allow: "GET" });
     }
+    const progress = url.pathname.match(/^\/api\/v1\/progress\/(\d{1,10})$/);
+    if (progress) {
+      return request.method === "GET"
+        ? progressPage(env, Number(progress[1]), Number(url.searchParams.get("offset") ?? "0"), Number(url.searchParams.get("limit") ?? "20"))
+        : json({ error: "method_not_allowed" }, 405, { allow: "GET" });
+    }
     const page = url.pathname.match(/^\/api\/submissions\/([^/]+)$/);
     if (page) {
       if (request.method !== "GET") {
@@ -249,8 +256,8 @@ export default {
     const nowS = Math.floor(Date.now() / 1000);
     ctx.waitUntil(
       controller.cron === DAILY
-        ? Promise.all([sweep(env, nowS), reportStalled(env, nowS), checkFormula(env, nowS)])
-        : Promise.all([runChecks(env, nowS), fillPlays(env, nowS)]),
+        ? Promise.all([sweep(env, nowS), reportStalled(env, nowS), checkFormula(env, nowS), queueRecheck(env)])
+        : Promise.all([runChecks(env, nowS), fillPlays(env, nowS), trackProgress(env, nowS).then(() => checkProgress(env, nowS))]),
     );
   },
 } satisfies ExportedHandler<Env>;

@@ -2,12 +2,15 @@ import type { Env } from "./env";
 import { gateOf } from "./gate";
 import { TOLERANCE, fixOf, fixScoresOf, lostOf, medalsOf, type Fix, type MedalId, type Row } from "./progress";
 import { loadScan } from "./scans";
-import type { SavedScan } from "./submissions";
+import { json, type SavedScan } from "./submissions";
 
 const TRACKED_PER_TICK = 5;
 const CHECKED_PER_TICK = 5;
 const MAX_TRIES = 3;
 const SCORES_VERSION = "20240529";
+const RECHECKED_PER_DAY = 300;
+const PAGE_SIZE = 20;
+const PAGE_LIMIT = 50;
 
 const UPSERT =
   "INSERT INTO fix_list (osu_id, beatmap_id, lost_pp, kept_pp, played_at, mods, play, first_at, seen_at, later, in_scan, state) SELECT ?, json_extract(value, '$.beatmap_id'), json_extract(value, '$.lost_pp'), json_extract(value, '$.kept_pp'), json_extract(value, '$.played_at'), json_extract(value, '$.mods'), json_extract(value, '$.play'), ?, ?, ?, 1, CASE WHEN json_extract(value, '$.above') THEN 'pending' ELSE 'open' END FROM json_each(?) WHERE true ON CONFLICT(osu_id, beatmap_id) DO UPDATE SET lost_pp = excluded.lost_pp, kept_pp = excluded.kept_pp, played_at = excluded.played_at, mods = excluded.mods, play = excluded.play, seen_at = excluded.seen_at, in_scan = 1, later = CASE WHEN fix_list.state = 'gone' THEN 1 ELSE fix_list.later END, state = CASE WHEN fix_list.state = 'pending' OR excluded.state = 'pending' THEN 'pending' ELSE 'open' END WHERE fix_list.state <> 'fixed'";
@@ -89,13 +92,19 @@ function parsed<T>(text: string | null): T | null {
   }
 }
 
-export async function recordMedals(env: Env, osuId: number): Promise<void> {
+async function loadList(env: Env, osuId: number): Promise<{ list: Row[]; earned: Map<MedalId, number> }> {
   const [rows, stored] = await env.DB.batch<Stored | { medal: MedalId; at: number }>([
     env.DB.prepare("SELECT beatmap_id, lost_pp, kept_pp, played_at, state, fixed_at, fix FROM fix_list WHERE osu_id = ?").bind(osuId),
     env.DB.prepare("SELECT medal, at FROM medals WHERE osu_id = ?").bind(osuId),
   ]);
-  const earned = new Map((stored.results as { medal: MedalId; at: number }[]).map((medal) => [medal.medal, medal.at]));
-  const list = (rows.results as Stored[]).map((row): Row => ({ ...row, fix: parsed<Fix>(row.fix) }));
+  return {
+    list: (rows.results as Stored[]).map((row): Row => ({ ...row, fix: parsed<Fix>(row.fix) })),
+    earned: new Map((stored.results as { medal: MedalId; at: number }[]).map((medal) => [medal.medal, medal.at])),
+  };
+}
+
+export async function recordMedals(env: Env, osuId: number): Promise<void> {
+  const { list, earned } = await loadList(env, osuId);
   const fresh = medalsOf(list, earned).filter((medal) => medal.at !== null && !earned.has(medal.id));
   if (fresh.length > 0) {
     await env.DB.batch(fresh.map((medal) => env.DB.prepare("INSERT OR IGNORE INTO medals (osu_id, medal, at) VALUES (?, ?, ?)").bind(osuId, medal.id, medal.at)));
@@ -144,4 +153,64 @@ export async function checkProgress(env: Env, nowS: number): Promise<void> {
   for (const osuId of changed) {
     await recordMedals(env, osuId);
   }
+}
+
+export async function queueRecheck(env: Env): Promise<void> {
+  await env.DB.prepare(
+    "UPDATE fix_list SET state = 'pending' WHERE rowid IN (SELECT rowid FROM fix_list WHERE state = 'open' ORDER BY checked_at IS NOT NULL, checked_at, osu_id, beatmap_id LIMIT ?)",
+  )
+    .bind(RECHECKED_PER_DAY)
+    .run();
+}
+
+interface Listed {
+  beatmap_id: number;
+  lost_pp: number;
+  kept_pp: number;
+  play: string;
+  fix: string | null;
+  fixed_at: number;
+}
+
+function fixOut(row: Listed): Record<string, unknown> {
+  const play = parsed<Record<string, unknown>>(row.play) ?? {};
+  const fix = parsed<Fix>(row.fix);
+  return {
+    beatmap_id: row.beatmap_id,
+    beatmapset_id: play.beatmapset_id ?? null,
+    title: play.title ?? null,
+    artist: play.artist ?? null,
+    version: play.version ?? null,
+    creator: play.creator ?? null,
+    status: play.status ?? null,
+    lost_pp: row.lost_pp,
+    kept_pp: row.kept_pp,
+    pp: fix?.pp ?? null,
+    grade: fix?.grade ?? null,
+    accuracy: fix?.accuracy ?? null,
+    mods: fix?.mods ?? [],
+    fc: fix?.fc ?? false,
+    lazer: fix?.lazer ?? false,
+    fixed_at: row.fixed_at,
+  };
+}
+
+export async function progressPage(env: Env, osuId: number, offset: number, limit: number): Promise<Response> {
+  const listed = await env.DB.prepare("SELECT 1 FROM submissions WHERE osu_id = ? AND visibility = 'public' AND status IN ('unverified', 'verified') LIMIT 1")
+    .bind(osuId)
+    .first();
+  if (!listed) {
+    return json({ error: "not_found" }, 404);
+  }
+  const take = Math.min(PAGE_LIMIT, Math.max(1, Number.isFinite(limit) ? Math.floor(limit) : PAGE_SIZE));
+  const skip = Math.max(0, Number.isFinite(offset) ? Math.floor(offset) : 0);
+  const { list, earned } = await loadList(env, osuId);
+  const { results } = await env.DB.prepare(
+    "SELECT beatmap_id, lost_pp, kept_pp, play, fix, fixed_at FROM fix_list WHERE osu_id = ? AND state = 'fixed' ORDER BY fixed_at DESC, beatmap_id LIMIT ? OFFSET ?",
+  )
+    .bind(osuId, take, skip)
+    .all<Listed>();
+  const live = list.filter((row) => row.state !== "gone");
+  const fixed = live.filter((row) => row.state === "fixed").length;
+  return json({ total: live.length, fixed, medals: medalsOf(list, earned), fixes: results.map(fixOut), fixes_total: fixed });
 }

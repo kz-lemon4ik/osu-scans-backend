@@ -90,6 +90,11 @@ describe("harder mods and stable scores", () => {
     expect(harderOf(["HD", "DT"], ["HD", "NC", "HR"])).toBe(true);
   });
 
+  it("treats daycore as half time, an easier mod", () => {
+    const harderOf = (before: string[], after: string[]) => fixOf({ lost_pp: 300, first_at: 0, mods: before }, [{ ...score, pp: 300, ended_at: 1, mods: after }])?.harder;
+    expect(harderOf(["HD"], ["HD", "DC", "HR"])).toBe(false);
+  });
+
   it("drops the classic mod osu! adds to stable scores", () => {
     const body = JSON.stringify({ scores: [{ pp: 320, ended_at: "2026-11-20T10:00:00Z", rank: "S", accuracy: 0.98, mods: [{ acronym: "HD" }, { acronym: "CL" }], legacy_score_id: 5 }] });
     expect(fixScoresOf(body)?.[0].mods).toEqual(["HD"]);

@@ -142,7 +142,7 @@ export function fixScoresOf(body: string): FixScore[] | null {
 }
 
 function normal(mods: string[]): Set<string> {
-  return new Set(mods.filter((mod) => mod !== CLASSIC).map((mod) => (mod === "NC" ? "DT" : mod)));
+  return new Set(mods.filter((mod) => mod !== CLASSIC).map((mod) => (mod === "NC" ? "DT" : mod === "DC" ? "HT" : mod)));
 }
 
 function harder(before: string[], after: string[]): boolean {

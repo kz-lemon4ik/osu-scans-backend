@@ -1,6 +1,6 @@
 import type { Env } from "./env";
 import { gateOf } from "./gate";
-import { TOLERANCE, fixOf, fixScoresOf, lostOf, medalsOf, type Fix, type Lost, type MedalId, type Row } from "./progress";
+import { TOLERANCE, fixOf, fixScoresOf, lostOf, medalsOf, type Fix, type MedalId, type Row } from "./progress";
 import { loadScan } from "./scans";
 import type { SavedScan } from "./submissions";
 
@@ -9,12 +9,8 @@ const CHECKED_PER_TICK = 5;
 const MAX_TRIES = 3;
 const SCORES_VERSION = "20240529";
 
-interface Known {
-  beatmap_id: number;
-  state: string;
-  seen_at: number;
-  later: number;
-}
+const UPSERT =
+  "INSERT INTO fix_list (osu_id, beatmap_id, lost_pp, kept_pp, played_at, mods, play, first_at, seen_at, later, in_scan, state) SELECT ?, json_extract(value, '$.beatmap_id'), json_extract(value, '$.lost_pp'), json_extract(value, '$.kept_pp'), json_extract(value, '$.played_at'), json_extract(value, '$.mods'), json_extract(value, '$.play'), ?, ?, ?, 1, CASE WHEN json_extract(value, '$.above') THEN 'pending' ELSE 'open' END FROM json_each(?) WHERE true ON CONFLICT(osu_id, beatmap_id) DO UPDATE SET lost_pp = excluded.lost_pp, kept_pp = excluded.kept_pp, played_at = excluded.played_at, mods = excluded.mods, play = excluded.play, seen_at = excluded.seen_at, in_scan = 1, later = CASE WHEN fix_list.state = 'gone' THEN 1 ELSE fix_list.later END, state = CASE WHEN fix_list.state = 'pending' OR excluded.state = 'pending' THEN 'pending' ELSE 'open' END WHERE fix_list.state <> 'fixed'";
 
 function fieldsOf(value: unknown): Record<string, unknown> | null {
   return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
@@ -33,45 +29,19 @@ function onlineBest(scan: SavedScan): Map<number, number> {
   return best;
 }
 
-function insert(env: Env, osuId: number, play: Lost, made: number, later: number, state: string): D1PreparedStatement {
-  return env.DB.prepare(
-    "INSERT INTO fix_list (osu_id, beatmap_id, lost_pp, kept_pp, played_at, mods, play, first_at, seen_at, later, in_scan, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)",
-  ).bind(osuId, play.beatmap_id, play.lost_pp, play.kept_pp, play.played_at, JSON.stringify(play.mods), JSON.stringify(play.play), made, made, later, state);
-}
-
-function refresh(env: Env, osuId: number, play: Lost, made: number, later: number, state: string): D1PreparedStatement {
-  return env.DB.prepare(
-    "UPDATE fix_list SET lost_pp = ?, kept_pp = ?, played_at = ?, mods = ?, play = ?, seen_at = ?, in_scan = 1, later = ?, state = ? WHERE osu_id = ? AND beatmap_id = ?",
-  ).bind(play.lost_pp, play.kept_pp, play.played_at, JSON.stringify(play.mods), JSON.stringify(play.play), made, later, state, osuId, play.beatmap_id);
-}
-
 async function trackScan(env: Env, osuId: number, scan: SavedScan): Promise<D1PreparedStatement[]> {
-  const { results } = await env.DB.prepare("SELECT beatmap_id, state, seen_at, later FROM fix_list WHERE osu_id = ?").bind(osuId).all<Known>();
-  if (results.length > 0 && scan.made_at < Math.max(...results.map((row) => row.seen_at))) {
+  const known = await env.DB.prepare("SELECT COUNT(*) AS count, MAX(seen_at) AS newest FROM fix_list WHERE osu_id = ?").bind(osuId).first<{ count: number; newest: number | null }>();
+  if (known?.newest != null && scan.made_at < known.newest) {
     return [];
   }
-  const first = results.length === 0;
-  const known = new Map(results.map((row) => [row.beatmap_id, row]));
   const online = onlineBest(scan);
-  const lost = lostOf(scan);
-  const present = new Set(lost.map((play) => play.beatmap_id));
-  const statements: D1PreparedStatement[] = [];
-  for (const play of lost) {
-    const row = known.get(play.beatmap_id);
-    const above = (online.get(play.beatmap_id) ?? -Infinity) >= play.lost_pp - TOLERANCE;
-    if (!row) {
-      statements.push(insert(env, osuId, play, scan.made_at, first ? 0 : 1, above ? "pending" : "open"));
-    } else if (row.state !== "fixed") {
-      const state = row.state === "pending" || above ? "pending" : "open";
-      statements.push(refresh(env, osuId, play, scan.made_at, row.state === "gone" ? 1 : row.later, state));
-    }
-  }
-  for (const row of results) {
-    if ((row.state === "open" || row.state === "pending") && !present.has(row.beatmap_id)) {
-      statements.push(env.DB.prepare("UPDATE fix_list SET state = 'pending', in_scan = 0 WHERE osu_id = ? AND beatmap_id = ?").bind(osuId, row.beatmap_id));
-    }
-  }
-  return statements;
+  const plays = JSON.stringify(lostOf(scan).map((play) => ({ ...play, above: (online.get(play.beatmap_id) ?? -Infinity) >= play.lost_pp - TOLERANCE })));
+  return [
+    env.DB.prepare(UPSERT).bind(osuId, scan.made_at, scan.made_at, known?.count ? 1 : 0, plays),
+    env.DB.prepare(
+      "UPDATE fix_list SET state = 'pending', in_scan = 0 WHERE osu_id = ? AND state IN ('open', 'pending') AND beatmap_id NOT IN (SELECT json_extract(value, '$.beatmap_id') FROM json_each(?))",
+    ).bind(osuId, plays),
+  ];
 }
 
 export async function trackProgress(env: Env, nowS: number): Promise<void> {
@@ -81,10 +51,13 @@ export async function trackProgress(env: Env, nowS: number): Promise<void> {
     .bind(TRACKED_PER_TICK)
     .all<{ id: string; osu_id: number }>();
   for (const { id, osu_id } of results) {
-    const scan = await loadScan(env, id);
-    const statements = scan ? await trackScan(env, osu_id, scan) : [];
-    statements.push(env.DB.prepare("UPDATE submissions SET progress_at = ? WHERE id = ?").bind(nowS, id));
-    await env.DB.batch(statements);
+    const done = env.DB.prepare("UPDATE submissions SET progress_at = ? WHERE id = ?").bind(nowS, id);
+    try {
+      const scan = await loadScan(env, id);
+      await env.DB.batch([...(scan ? await trackScan(env, osu_id, scan) : []), done]);
+    } catch {
+      await done.run();
+    }
   }
 }
 

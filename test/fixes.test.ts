@@ -93,6 +93,16 @@ describe("the fix list", () => {
     expect(await listOf(8)).toEqual([]);
   });
 
+  it("does not let a scan that fails to save block the scans after it", async () => {
+    const broken = await publish(7, scanWith(7, [1, 2]));
+    await publish(8, scanWith(8, [3]));
+    await env.DB.prepare("CREATE TRIGGER refuse_seven BEFORE INSERT ON fix_list WHEN NEW.osu_id = 7 BEGIN SELECT RAISE(ABORT, 'refused'); END").run();
+    await trackProgress(env, nowS());
+    expect(await listOf(8)).toHaveLength(1);
+    const marked = await env.DB.prepare("SELECT progress_at FROM submissions WHERE id = ?").bind(broken).first<{ progress_at: number | null }>();
+    expect(marked?.progress_at).not.toBeNull();
+  });
+
   it("ignores an older scan published after a newer one", async () => {
     await publish(7, scanWith(7, [1, 2], MADE + 100));
     await trackProgress(env, nowS());

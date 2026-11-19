@@ -1,0 +1,1 @@
+ALTER TABLE submissions ADD COLUMN progress_tries INTEGER NOT NULL DEFAULT 0;

@@ -12,7 +12,7 @@ export interface OsuCall {
   body: string;
 }
 
-export type OsuRoute = (url: URL) => Response | undefined;
+export type OsuRoute = (url: URL) => Response | Promise<Response> | undefined;
 
 export function fakeOsu(route: OsuRoute) {
   const calls: OsuCall[] = [];

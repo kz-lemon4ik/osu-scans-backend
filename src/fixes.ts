@@ -8,7 +8,6 @@ const TRACKED_PER_TICK = 5;
 const CHECKED_PER_TICK = 5;
 const MAX_TRIES = 3;
 const SCORES_VERSION = "20240529";
-const RECHECKED_PER_DAY = 300;
 const PAGE_SIZE = 20;
 const PAGE_LIMIT = 50;
 const DAY_S = 86400;
@@ -60,16 +59,19 @@ export async function trackProgress(env: Env, nowS: number): Promise<void> {
     .bind(TRACKED_PER_TICK)
     .all<{ id: string; osu_id: number; created_at: number }>();
   for (const { id, osu_id, created_at } of results) {
-    const done = env.DB.prepare("UPDATE submissions SET progress_at = ? WHERE id = ?").bind(nowS, id);
+    let statements: D1PreparedStatement[];
     try {
       const scan = await loadScan(env, id);
-      const statements = scan ? await trackScan(env, osu_id, scan, created_at) : [];
-      await env.DB.batch([...statements, done]);
-      if (statements.length > 0) {
-        await recordMedals(env, osu_id);
-      }
+      statements = scan ? await trackScan(env, osu_id, scan, created_at) : [];
+      await env.DB.batch([...statements, env.DB.prepare("UPDATE submissions SET progress_at = ? WHERE id = ?").bind(nowS, id)]);
     } catch {
-      await done.run();
+      await env.DB.prepare("UPDATE submissions SET progress_tries = progress_tries + 1, progress_at = CASE WHEN progress_tries + 1 >= ? THEN ? END WHERE id = ?")
+        .bind(MAX_TRIES, nowS, id)
+        .run();
+      continue;
+    }
+    if (statements.length > 0) {
+      await recordMedals(env, osu_id).catch(() => undefined);
     }
   }
 }
@@ -123,9 +125,10 @@ export async function recordMedals(env: Env, osuId: number): Promise<void> {
 
 async function settle(env: Env, row: Pending, scores: ReturnType<typeof fixScoresOf>, nowS: number): Promise<void> {
   const where = "WHERE osu_id = ? AND beatmap_id = ?";
+  const unfixed = `${where} AND state <> 'fixed'`;
   if (scores === null) {
     const last = row.tries + 1 >= MAX_TRIES;
-    await env.DB.prepare(last ? `UPDATE fix_list SET state = 'open', tries = 0, checked_at = ? ${where}` : `UPDATE fix_list SET tries = tries + 1, checked_at = ? ${where}`)
+    await env.DB.prepare(last ? `UPDATE fix_list SET state = 'open', tries = 0, checked_at = ? ${unfixed}` : `UPDATE fix_list SET tries = tries + 1, checked_at = ? ${unfixed}`)
       .bind(nowS, row.osu_id, row.beatmap_id)
       .run();
     return;
@@ -137,16 +140,16 @@ async function settle(env: Env, row: Pending, scores: ReturnType<typeof fixScore
       .run();
     return;
   }
-  await env.DB.prepare(`UPDATE fix_list SET state = CASE WHEN in_scan = 1 THEN 'open' ELSE 'gone' END, checked_at = ?, tries = 0 ${where}`)
+  await env.DB.prepare(`UPDATE fix_list SET state = CASE WHEN in_scan = 1 THEN 'open' ELSE 'gone' END, checked_at = ?, tries = 0 ${unfixed}`)
     .bind(nowS, row.osu_id, row.beatmap_id)
     .run();
 }
 
 export async function checkProgress(env: Env, nowS: number): Promise<void> {
   const { results } = await env.DB.prepare(
-    "SELECT osu_id, beatmap_id, lost_pp, mods, first_at, in_scan, tries FROM (SELECT osu_id, beatmap_id, lost_pp, mods, first_at, in_scan, tries, checked_at, ROW_NUMBER() OVER (PARTITION BY osu_id ORDER BY checked_at IS NOT NULL, checked_at, beatmap_id) AS turn FROM fix_list WHERE state = 'pending') ORDER BY turn, checked_at IS NOT NULL, checked_at, osu_id, beatmap_id LIMIT ?",
+    "SELECT osu_id, beatmap_id, lost_pp, mods, first_at, in_scan, tries FROM (SELECT osu_id, beatmap_id, lost_pp, mods, first_at, in_scan, tries, checked_at, state, ROW_NUMBER() OVER (PARTITION BY osu_id, state ORDER BY checked_at IS NOT NULL, checked_at, beatmap_id) AS turn FROM fix_list WHERE state = 'pending' OR (state = 'open' AND (checked_at IS NULL OR checked_at <= ?))) ORDER BY state = 'pending' DESC, turn, checked_at IS NOT NULL, checked_at, osu_id, beatmap_id LIMIT ?",
   )
-    .bind(CHECKED_PER_TICK)
+    .bind(nowS - DAY_S, CHECKED_PER_TICK)
     .all<Pending>();
   const changed = new Set<number>();
   for (const row of results) {
@@ -162,7 +165,7 @@ export async function checkProgress(env: Env, nowS: number): Promise<void> {
         changed.add(row.osu_id);
       }
     } catch {
-      await env.DB.prepare("UPDATE fix_list SET tries = tries + 1, checked_at = ? WHERE osu_id = ? AND beatmap_id = ?").bind(nowS, row.osu_id, row.beatmap_id).run();
+      await env.DB.prepare("UPDATE fix_list SET tries = tries + 1, checked_at = ? WHERE osu_id = ? AND beatmap_id = ? AND state <> 'fixed'").bind(nowS, row.osu_id, row.beatmap_id).run();
     }
     if (failed) {
       break;
@@ -171,14 +174,6 @@ export async function checkProgress(env: Env, nowS: number): Promise<void> {
   for (const osuId of changed) {
     await recordMedals(env, osuId);
   }
-}
-
-export async function queueRecheck(env: Env): Promise<void> {
-  await env.DB.prepare(
-    "UPDATE fix_list SET state = 'pending' WHERE rowid IN (SELECT rowid FROM fix_list WHERE state = 'open' ORDER BY checked_at IS NOT NULL, checked_at, osu_id, beatmap_id LIMIT ?)",
-  )
-    .bind(RECHECKED_PER_DAY)
-    .run();
 }
 
 interface Listed {
@@ -223,12 +218,20 @@ export async function progressPage(env: Env, osuId: number, offset: number, limi
   const take = Math.min(PAGE_LIMIT, Math.max(1, Number.isFinite(limit) ? Math.floor(limit) : PAGE_SIZE));
   const skip = Math.max(0, Number.isFinite(offset) ? Math.floor(offset) : 0);
   const { list, earned } = await loadList(env, osuId);
-  const { results } = await env.DB.prepare(
-    "SELECT beatmap_id, lost_pp, kept_pp, play, fix, fixed_at FROM fix_list WHERE osu_id = ? AND state = 'fixed' ORDER BY fixed_at DESC, beatmap_id LIMIT ? OFFSET ?",
-  )
-    .bind(osuId, take, skip)
-    .all<Listed>();
+  const [page, later] = await env.DB.batch<Listed | { count: number }>([
+    env.DB.prepare("SELECT beatmap_id, lost_pp, kept_pp, play, fix, fixed_at FROM fix_list WHERE osu_id = ? AND state = 'fixed' ORDER BY fixed_at DESC, beatmap_id LIMIT ? OFFSET ?").bind(osuId, take, skip),
+    env.DB.prepare("SELECT COUNT(*) AS count FROM fix_list WHERE osu_id = ? AND later = 1 AND state <> 'gone'").bind(osuId),
+  ]);
   const live = list.filter((row) => row.state !== "gone");
   const fixed = live.filter((row) => row.state === "fixed").length;
-  return json({ total: live.length, fixed, medals: medalsOf(list, earned), fixes: results.map(fixOut), fixes_total: fixed });
+  const answer = json({
+    total: live.length,
+    fixed,
+    later: (later.results[0] as { count: number } | undefined)?.count ?? 0,
+    medals: medalsOf(list, earned),
+    fixes: (page.results as Listed[]).map(fixOut),
+    fixes_total: fixed,
+  });
+  answer.headers.set("cache-control", "public, max-age=60");
+  return answer;
 }

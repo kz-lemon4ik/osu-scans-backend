@@ -8,7 +8,7 @@ import { attach, serve } from "./replays";
 import { listOwn, ownOnSite, removeOwn, setVisibility, submit } from "./submissions";
 import { one, ownForSite, pageOf, player, table } from "./hall";
 import { fillPlays, plays } from "./plays";
-import { checkProgress, progressPage, queueRecheck, trackProgress } from "./fixes";
+import { checkProgress, progressPage, trackProgress } from "./fixes";
 import { release } from "./releases";
 import { admin } from "./admin";
 import { checkFormula } from "./formula";
@@ -182,9 +182,18 @@ export default {
     }
     const progress = url.pathname.match(/^\/api\/v1\/progress\/(\d{1,10})$/);
     if (progress) {
-      return request.method === "GET"
-        ? progressPage(env, Number(progress[1]), Number(url.searchParams.get("offset") ?? "0"), Number(url.searchParams.get("limit") ?? "20"))
-        : json({ error: "method_not_allowed" }, 405, { allow: "GET" });
+      if (request.method !== "GET") {
+        return json({ error: "method_not_allowed" }, 405, { allow: "GET" });
+      }
+      const cached = await caches.default.match(request);
+      if (cached) {
+        return cached;
+      }
+      const answer = await progressPage(env, Number(progress[1]), Number(url.searchParams.get("offset") ?? "0"), Number(url.searchParams.get("limit") ?? "20"));
+      if (answer.status === 200) {
+        await caches.default.put(request, answer.clone());
+      }
+      return answer;
     }
     const page = url.pathname.match(/^\/api\/submissions\/([^/]+)$/);
     if (page) {
@@ -264,7 +273,7 @@ export default {
     ctx.waitUntil(
       runAll(
         controller.cron === DAILY
-          ? [sweep(env, nowS), reportStalled(env, nowS), checkFormula(env, nowS), queueRecheck(env)]
+          ? [sweep(env, nowS), reportStalled(env, nowS), checkFormula(env, nowS)]
           : [runChecks(env, nowS), fillPlays(env, nowS), trackProgress(env, nowS).then(() => checkProgress(env, nowS))],
       ),
     );

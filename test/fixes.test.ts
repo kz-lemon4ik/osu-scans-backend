@@ -1,7 +1,7 @@
 import { SELF, createExecutionContext, createScheduledController, env, waitOnExecutionContext } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { saveAccount } from "../src/auth";
-import { checkProgress, queueRecheck, trackProgress } from "../src/fixes";
+import { checkProgress, trackProgress } from "../src/fixes";
 import worker from "../src/index";
 import { bearer, fakeOsu, lostRow, publish, scanOf } from "./helpers";
 
@@ -103,14 +103,26 @@ describe("the fix list", () => {
     expect(await listOf(7)).toHaveLength(2);
   });
 
-  it("does not let a scan that fails to save block the scans after it", async () => {
+  it("does not let a scan that fails to save block the scans after it, and gives it up after three tries", async () => {
     const broken = await publish(7, scanWith(7, [1, 2]));
     await publish(8, scanWith(8, [3]));
     await env.DB.prepare("CREATE TRIGGER refuse_seven BEFORE INSERT ON fix_list WHEN NEW.osu_id = 7 BEGIN SELECT RAISE(ABORT, 'refused'); END").run();
+    const marked = async () => (await env.DB.prepare("SELECT progress_at FROM submissions WHERE id = ?").bind(broken).first<{ progress_at: number | null }>())?.progress_at;
     await trackProgress(env, nowS());
     expect(await listOf(8)).toHaveLength(1);
-    const marked = await env.DB.prepare("SELECT progress_at FROM submissions WHERE id = ?").bind(broken).first<{ progress_at: number | null }>();
-    expect(marked?.progress_at).not.toBeNull();
+    expect(await marked()).toBeNull();
+    await trackProgress(env, nowS());
+    await trackProgress(env, nowS());
+    expect(await marked()).not.toBeNull();
+  });
+
+  it("tries a scan again on the next tick when saving its list fails", async () => {
+    await publish(7, scanWith(7, [1, 2]));
+    await env.DB.prepare("CREATE TRIGGER refuse_seven BEFORE INSERT ON fix_list WHEN NEW.osu_id = 7 BEGIN SELECT RAISE(ABORT, 'refused'); END").run();
+    await trackProgress(env, nowS());
+    await env.DB.prepare("DROP TRIGGER refuse_seven").run();
+    await trackProgress(env, nowS());
+    expect(await listOf(7)).toHaveLength(2);
   });
 
   it("ignores an older scan published after a newer one", async () => {
@@ -164,7 +176,7 @@ function onlineScore(overrides: Record<string, unknown>) {
   };
 }
 
-function scoresAt(osuId: number, answer: (map: number) => Response) {
+function scoresAt(osuId: number, answer: (map: number) => Response | Promise<Response>) {
   return fakeOsu((url) => {
     const map = url.pathname.match(new RegExp(`^/api/v2/beatmaps/(\\d+)/scores/users/${osuId}/all$`))?.[1];
     return map === undefined ? undefined : answer(Number(map));
@@ -313,6 +325,43 @@ describe("checks with osu!", () => {
     }
   });
 
+  it("rechecks open maps that were not checked for a day, after the urgent ones", async () => {
+    await seed([
+      { osu_id: 7, beatmap_id: 1 },
+      { osu_id: 8, beatmap_id: 2, checked_at: nowS() - 2 * 86400 },
+      { osu_id: 9, beatmap_id: 3, checked_at: nowS() - 3600 },
+      { osu_id: 10, beatmap_id: 4 },
+    ]);
+    await env.DB.prepare("UPDATE fix_list SET state = 'open' WHERE beatmap_id IN (2, 3, 4)").run();
+    const osu = fakeOsu((url) => (url.pathname.endsWith("/all") ? Response.json({ scores: [] }) : undefined));
+    try {
+      await checkProgress(env, nowS());
+      expect(osu.apiCalls().map((call) => call.url.pathname)).toEqual([
+        "/api/v2/beatmaps/1/scores/users/7/all",
+        "/api/v2/beatmaps/4/scores/users/10/all",
+        "/api/v2/beatmaps/2/scores/users/8/all",
+      ]);
+    } finally {
+      osu.restore();
+    }
+    expect(await stateOf(8, 2)).toMatchObject({ state: "open" });
+    expect((await stateOf(8, 2))?.checked_at).toBeGreaterThan(nowS() - 60);
+  });
+
+  it("does not undo a fix another tick recorded while osu! was answering", async () => {
+    await seed([{ osu_id: 7, beatmap_id: 1 }]);
+    const osu = scoresAt(7, async () => {
+      await env.DB.prepare("UPDATE fix_list SET state = 'fixed', fixed_at = 5 WHERE osu_id = 7 AND beatmap_id = 1").run();
+      return Response.json({ scores: [] });
+    });
+    try {
+      await checkProgress(env, nowS());
+    } finally {
+      osu.restore();
+    }
+    expect(await stateOf(7, 1)).toMatchObject({ state: "fixed", fixed_at: 5 });
+  });
+
   it("checks the longest-waiting rows first across players", async () => {
     await seed([
       { osu_id: 7, beatmap_id: 1, checked_at: 500 },
@@ -356,25 +405,25 @@ function plainRow(beatmapId: number, state: string) {
 async function page(query = "") {
   const response = await SELF.fetch(`https://api.test/api/v1/progress/7${query}`);
   expect(response.status).toBe(200);
-  return response.json<{ total: number; fixed: number; medals: { id: string; at: number | null }[]; fixes: Record<string, unknown>[]; fixes_total: number }>();
+  return response.json<{ total: number; fixed: number; later: number; medals: { id: string; at: number | null }[]; fixes: Record<string, unknown>[]; fixes_total: number }>();
 }
 
 describe("the progress page", () => {
   it("is public only while the player has a published scan", async () => {
     const id = await publish(7, scanWith(7, [1]));
     await trackProgress(env, nowS());
-    expect((await SELF.fetch("https://api.test/api/v1/progress/7")).status).toBe(200);
+    expect((await SELF.fetch("https://api.test/api/v1/progress/7?offset=0")).status).toBe(200);
     await env.DB.prepare("UPDATE submissions SET visibility = 'private' WHERE id = ?").bind(id).run();
-    expect((await SELF.fetch("https://api.test/api/v1/progress/7")).status).toBe(404);
+    expect((await SELF.fetch("https://api.test/api/v1/progress/7?offset=1")).status).toBe(404);
     await env.DB.prepare("UPDATE submissions SET visibility = 'public', status = 'hidden' WHERE id = ?").bind(id).run();
-    expect((await SELF.fetch("https://api.test/api/v1/progress/7")).status).toBe(404);
+    expect((await SELF.fetch("https://api.test/api/v1/progress/7?offset=2")).status).toBe(404);
   });
 
   it("gives a player without ranked lost plays zeros and thirteen locked medals", async () => {
     await publish(7, scanWith(7, [], MADE, { loved: [1, 2] }));
     await trackProgress(env, nowS());
     const ids = ["first", "quarter", "half", "threeQuarters", "all", "ppQuarter", "ppHalf", "biggest", "five", "oldest", "fc", "ss", "harder"];
-    expect(await page()).toEqual({ total: 0, fixed: 0, medals: ids.map((id) => ({ id, at: null })), fixes: [], fixes_total: 0 });
+    expect(await page()).toEqual({ total: 0, fixed: 0, later: 0, medals: ids.map((id) => ({ id, at: null })), fixes: [], fixes_total: 0 });
   });
 
   it("lists fixes newest first, pages them and leaves gone plays out of the totals", async () => {
@@ -405,17 +454,22 @@ describe("the progress page", () => {
     expect((await page("?offset=2&limit=2")).fixes.map((fix) => fix.beatmap_id)).toEqual([1]);
   });
 
-  it("queues at most 300 open plays a day for a recheck, the longest-unchecked first", async () => {
-    const rows = Array.from({ length: 303 }, (_, index) => ({ beatmap_id: index + 1, checked_at: index === 0 ? null : 1000 + index }));
-    await env.DB.prepare(
-      "INSERT INTO fix_list (osu_id, beatmap_id, lost_pp, kept_pp, played_at, mods, play, first_at, seen_at, later, in_scan, state, checked_at) SELECT 7, json_extract(value, '$.beatmap_id'), 201, 150, NULL, '[]', '{}', ?, ?, 0, 1, 'open', json_extract(value, '$.checked_at') FROM json_each(?)",
-    )
-      .bind(MADE, MADE, JSON.stringify(rows))
-      .run();
-    await queueRecheck(env);
-    const open = (await env.DB.prepare("SELECT beatmap_id FROM fix_list WHERE state = 'open' ORDER BY beatmap_id").all<{ beatmap_id: number }>()).results;
-    expect(open.map((row) => row.beatmap_id)).toEqual([301, 302, 303]);
-    expect((await env.DB.prepare("SELECT COUNT(*) AS count FROM fix_list WHERE state = 'pending' AND in_scan = 1").first<{ count: number }>())?.count).toBe(300);
+  it("counts the plays found in later scans, leaving gone ones out", async () => {
+    await publish(7, scanWith(7, [9]));
+    await env.DB.batch([plainRow(1, "open"), plainRow(2, "open"), plainRow(3, "gone")]);
+    await env.DB.prepare("UPDATE fix_list SET later = 1 WHERE beatmap_id IN (2, 3)").run();
+    expect((await page("?offset=0&limit=3")).later).toBe(1);
+  });
+
+  it("keeps the progress page for a minute at the edge", async () => {
+    await publish(7, scanWith(7, [9]));
+    await env.DB.batch([plainRow(1, "open")]);
+    const first = await SELF.fetch("https://api.test/api/v1/progress/7?offset=0&limit=7");
+    expect(first.headers.get("cache-control")).toBe("public, max-age=60");
+    expect((await first.json<{ total: number }>()).total).toBe(1);
+    await env.DB.batch([plainRow(2, "open")]);
+    const second = await SELF.fetch("https://api.test/api/v1/progress/7?offset=0&limit=7");
+    expect((await second.json<{ total: number }>()).total).toBe(1);
   });
 
   it("reads new scans and confirms their fixes in the same minute tick", async () => {

@@ -1,9 +1,13 @@
 import type { Env } from "./env";
-import { TOLERANCE, lostOf, type Lost } from "./progress";
+import { gateOf } from "./gate";
+import { TOLERANCE, fixOf, fixScoresOf, lostOf, medalsOf, type Fix, type Lost, type MedalId, type Row } from "./progress";
 import { loadScan } from "./scans";
 import type { SavedScan } from "./submissions";
 
 const TRACKED_PER_TICK = 5;
+const CHECKED_PER_TICK = 5;
+const MAX_TRIES = 3;
+const SCORES_VERSION = "20240529";
 
 interface Known {
   beatmap_id: number;
@@ -81,5 +85,90 @@ export async function trackProgress(env: Env, nowS: number): Promise<void> {
     const statements = scan ? await trackScan(env, osu_id, scan) : [];
     statements.push(env.DB.prepare("UPDATE submissions SET progress_at = ? WHERE id = ?").bind(nowS, id));
     await env.DB.batch(statements);
+  }
+}
+
+interface Pending {
+  osu_id: number;
+  beatmap_id: number;
+  lost_pp: number;
+  mods: string;
+  first_at: number;
+  in_scan: number;
+  tries: number;
+}
+
+interface Stored {
+  beatmap_id: number;
+  lost_pp: number;
+  kept_pp: number;
+  played_at: number | null;
+  state: Row["state"];
+  fixed_at: number | null;
+  fix: string | null;
+}
+
+function parsed<T>(text: string | null): T | null {
+  try {
+    return text === null ? null : (JSON.parse(text) as T);
+  } catch {
+    return null;
+  }
+}
+
+export async function recordMedals(env: Env, osuId: number): Promise<void> {
+  const [rows, stored] = await env.DB.batch<Stored | { medal: MedalId; at: number }>([
+    env.DB.prepare("SELECT beatmap_id, lost_pp, kept_pp, played_at, state, fixed_at, fix FROM fix_list WHERE osu_id = ?").bind(osuId),
+    env.DB.prepare("SELECT medal, at FROM medals WHERE osu_id = ?").bind(osuId),
+  ]);
+  const earned = new Map((stored.results as { medal: MedalId; at: number }[]).map((medal) => [medal.medal, medal.at]));
+  const list = (rows.results as Stored[]).map((row): Row => ({ ...row, fix: parsed<Fix>(row.fix) }));
+  const fresh = medalsOf(list, earned).filter((medal) => medal.at !== null && !earned.has(medal.id));
+  if (fresh.length > 0) {
+    await env.DB.batch(fresh.map((medal) => env.DB.prepare("INSERT OR IGNORE INTO medals (osu_id, medal, at) VALUES (?, ?, ?)").bind(osuId, medal.id, medal.at)));
+  }
+}
+
+async function settle(env: Env, row: Pending, scores: ReturnType<typeof fixScoresOf>, nowS: number): Promise<void> {
+  const where = "WHERE osu_id = ? AND beatmap_id = ?";
+  if (scores === null && row.tries + 1 < MAX_TRIES) {
+    await env.DB.prepare(`UPDATE fix_list SET tries = tries + 1 ${where}`).bind(row.osu_id, row.beatmap_id).run();
+    return;
+  }
+  const fix = scores ? fixOf({ lost_pp: row.lost_pp, first_at: row.first_at, mods: parsed<string[]>(row.mods) ?? [] }, scores) : null;
+  if (fix) {
+    await env.DB.prepare(`UPDATE fix_list SET state = 'fixed', fixed_at = ?, fix = ?, checked_at = ?, tries = 0 ${where}`)
+      .bind(fix.ended_at, JSON.stringify(fix), nowS, row.osu_id, row.beatmap_id)
+      .run();
+    return;
+  }
+  await env.DB.prepare(`UPDATE fix_list SET state = CASE WHEN in_scan = 1 THEN 'open' ELSE 'gone' END, checked_at = ?, tries = 0 ${where}`)
+    .bind(nowS, row.osu_id, row.beatmap_id)
+    .run();
+}
+
+export async function checkProgress(env: Env, nowS: number): Promise<void> {
+  const { results } = await env.DB.prepare(
+    "SELECT osu_id, beatmap_id, lost_pp, mods, first_at, in_scan, tries FROM fix_list WHERE state = 'pending' ORDER BY checked_at IS NOT NULL, checked_at, osu_id, beatmap_id LIMIT ?",
+  )
+    .bind(CHECKED_PER_TICK)
+    .all<Pending>();
+  const changed = new Set<number>();
+  for (const row of results) {
+    const answer = await gateOf(env).lane(`/beatmaps/${row.beatmap_id}/scores/users/${row.osu_id}/all?ruleset=osu`, SCORES_VERSION);
+    if (answer.kind !== "ok") {
+      break;
+    }
+    const scores = answer.status === 404 ? [] : answer.status === 200 ? fixScoresOf(answer.body) : null;
+    try {
+      await settle(env, row, scores, nowS);
+    } catch {
+      await env.DB.prepare("UPDATE fix_list SET tries = tries + 1, checked_at = ? WHERE osu_id = ? AND beatmap_id = ?").bind(nowS, row.osu_id, row.beatmap_id).run();
+      continue;
+    }
+    changed.add(row.osu_id);
+  }
+  for (const osuId of changed) {
+    await recordMedals(env, osuId);
   }
 }

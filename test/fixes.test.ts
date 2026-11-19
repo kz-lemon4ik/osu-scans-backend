@@ -1,8 +1,8 @@
 import { SELF, env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { saveAccount } from "../src/auth";
-import { trackProgress } from "../src/fixes";
-import { bearer, lostRow, publish, scanOf } from "./helpers";
+import { checkProgress, trackProgress } from "../src/fixes";
+import { bearer, fakeOsu, lostRow, publish, scanOf } from "./helpers";
 
 const nowS = () => Math.floor(Date.now() / 1000);
 const MADE = 1_790_000_000;
@@ -102,5 +102,145 @@ describe("the fix list", () => {
       [1, "open"],
       [2, "open"],
     ]);
+  });
+});
+
+interface Seed {
+  osu_id: number;
+  beatmap_id: number;
+  in_scan?: number;
+  checked_at?: number | null;
+}
+
+async function seed(rows: Seed[]): Promise<void> {
+  await env.DB.batch(
+    rows.map((row) =>
+      env.DB.prepare(
+        "INSERT INTO fix_list (osu_id, beatmap_id, lost_pp, kept_pp, played_at, mods, play, first_at, seen_at, later, in_scan, state, checked_at) VALUES (?, ?, 201, 150, ?, '[\"HD\",\"DT\"]', '{}', ?, ?, 0, ?, 'pending', ?)",
+      ).bind(row.osu_id, row.beatmap_id, row.beatmap_id, MADE, MADE, row.in_scan ?? 1, row.checked_at ?? null),
+    ),
+  );
+}
+
+function onlineScore(overrides: Record<string, unknown>) {
+  return {
+    id: 4_000_000_001,
+    user_id: 7,
+    beatmap_id: 1,
+    ruleset_id: 0,
+    pp: 210,
+    accuracy: 0.985,
+    max_combo: 690,
+    rank: "S",
+    mods: [{ acronym: "HD" }, { acronym: "DT" }],
+    statistics: { great: 500, ok: 8, meh: 1, miss: 0 },
+    passed: true,
+    ended_at: "2026-11-25T12:00:00Z",
+    legacy_score_id: 3_000_000_001,
+    legacy_total_score: 950_000,
+    legacy_perfect: false,
+    is_perfect_combo: false,
+    ...overrides,
+  };
+}
+
+function scoresAt(osuId: number, answer: (map: number) => Response) {
+  return fakeOsu((url) => {
+    const map = url.pathname.match(new RegExp(`^/api/v2/beatmaps/(\\d+)/scores/users/${osuId}/all$`))?.[1];
+    return map === undefined ? undefined : answer(Number(map));
+  });
+}
+
+async function stateOf(osuId: number, beatmapId: number) {
+  return env.DB.prepare("SELECT state, tries, checked_at, fixed_at, fix FROM fix_list WHERE osu_id = ? AND beatmap_id = ?")
+    .bind(osuId, beatmapId)
+    .first<{ state: string; tries: number; checked_at: number | null; fixed_at: number | null; fix: string | null }>();
+}
+
+describe("checks with osu!", () => {
+  it("fixes a lost play with a lazer score set after the first scan and records the medals it earns", async () => {
+    await seed([{ osu_id: 7, beatmap_id: 1 }]);
+    const osu = scoresAt(7, () => Response.json({ scores: [onlineScore({ legacy_score_id: null, legacy_total_score: 0 })] }));
+    try {
+      await checkProgress(env, nowS());
+      const call = osu.apiCalls()[0];
+      expect(call.url.searchParams.get("ruleset")).toBe("osu");
+      expect(call.url.searchParams.has("legacy_only")).toBe(false);
+      expect(call.version).toBe("20240529");
+    } finally {
+      osu.restore();
+    }
+    const row = await stateOf(7, 1);
+    expect(row).toMatchObject({ state: "fixed", fixed_at: 1_795_608_000 });
+    expect(JSON.parse(row?.fix ?? "null")).toMatchObject({ pp: 210, lazer: true, fc: false, ss: false });
+    const medals = (await env.DB.prepare("SELECT medal, at FROM medals WHERE osu_id = 7 ORDER BY medal").all<{ medal: string; at: number }>()).results;
+    expect(medals.map((medal) => medal.medal)).toEqual(["all", "biggest", "first", "five", "half", "oldest", "ppHalf", "ppQuarter", "quarter", "threeQuarters"]);
+    expect(new Set(medals.map((medal) => medal.at))).toEqual(new Set([1_795_608_000]));
+  });
+
+  it("does not count a score set before the first scan and drops a play that left the scan", async () => {
+    await seed([
+      { osu_id: 7, beatmap_id: 1, in_scan: 0 },
+      { osu_id: 7, beatmap_id: 2, in_scan: 1 },
+    ]);
+    const osu = scoresAt(7, () => Response.json({ scores: [onlineScore({ pp: 250, ended_at: "2026-09-01T00:00:00Z" })] }));
+    try {
+      await checkProgress(env, nowS());
+    } finally {
+      osu.restore();
+    }
+    expect(await stateOf(7, 1)).toMatchObject({ state: "gone", fixed_at: null });
+    expect(await stateOf(7, 2)).toMatchObject({ state: "open", fixed_at: null });
+    expect((await env.DB.prepare("SELECT COUNT(*) AS count FROM medals").first<{ count: number }>())?.count).toBe(0);
+  });
+
+  it("leaves rows pending when osu! asks to slow down", async () => {
+    await seed([{ osu_id: 7, beatmap_id: 1 }]);
+    const osu = scoresAt(7, () => new Response("slow down", { status: 429, headers: { "retry-after": "60" } }));
+    try {
+      await checkProgress(env, nowS());
+    } finally {
+      osu.restore();
+    }
+    expect(await stateOf(7, 1)).toMatchObject({ state: "pending", tries: 0, checked_at: null });
+  });
+
+  it("sends a row back to open after three unreadable answers", async () => {
+    await seed([{ osu_id: 7, beatmap_id: 1, in_scan: 1 }]);
+    const osu = scoresAt(7, () => new Response("<html>", { status: 200 }));
+    const seen: [string | undefined, number | undefined][] = [];
+    try {
+      for (let tick = 0; tick < 3; tick += 1) {
+        await checkProgress(env, nowS());
+        const row = await stateOf(7, 1);
+        seen.push([row?.state, row?.tries]);
+      }
+    } finally {
+      osu.restore();
+    }
+    expect(seen).toEqual([
+      ["pending", 1],
+      ["pending", 2],
+      ["open", 0],
+    ]);
+  });
+
+  it("checks the longest-waiting rows first across players", async () => {
+    await seed([
+      { osu_id: 7, beatmap_id: 1, checked_at: 500 },
+      { osu_id: 8, beatmap_id: 2, checked_at: null },
+      { osu_id: 9, beatmap_id: 3, checked_at: 100 },
+    ]);
+    const osu = fakeOsu((url) => (url.pathname.endsWith("/all") ? Response.json({ scores: [] }) : undefined));
+    try {
+      await checkProgress(env, nowS());
+      expect(osu.apiCalls().map((call) => call.url.pathname)).toEqual([
+        "/api/v2/beatmaps/2/scores/users/8/all",
+        "/api/v2/beatmaps/3/scores/users/9/all",
+        "/api/v2/beatmaps/1/scores/users/7/all",
+      ]);
+    } finally {
+      osu.restore();
+    }
   });
 });

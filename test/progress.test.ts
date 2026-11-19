@@ -81,6 +81,21 @@ describe("a fix", () => {
   });
 });
 
+describe("harder mods and stable scores", () => {
+  it("counts nightcore as double time and does not call a fix that drops a hard mod harder", () => {
+    const harderOf = (before: string[], after: string[]) => fixOf({ lost_pp: 300, first_at: 0, mods: before }, [{ ...score, pp: 300, ended_at: 1, mods: after }])?.harder;
+    expect(harderOf(["HD", "DT"], ["HD", "NC"])).toBe(false);
+    expect(harderOf(["NC"], ["DT"])).toBe(false);
+    expect(harderOf(["DT"], ["HD"])).toBe(false);
+    expect(harderOf(["HD", "DT"], ["HD", "NC", "HR"])).toBe(true);
+  });
+
+  it("drops the classic mod osu! adds to stable scores", () => {
+    const body = JSON.stringify({ scores: [{ pp: 320, ended_at: "2026-11-20T10:00:00Z", rank: "S", accuracy: 0.98, mods: [{ acronym: "HD" }, { acronym: "CL" }], legacy_score_id: 5 }] });
+    expect(fixScoresOf(body)?.[0].mods).toEqual(["HD"]);
+  });
+});
+
 describe("medals", () => {
   it("awards the share milestones at the n-th fix and shows progress to the next", () => {
     const medals = medalsOf([row(1, 10, 10), row(2, 10, 20), row(3, 10), row(4, 10)], new Map());

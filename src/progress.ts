@@ -3,7 +3,8 @@ import type { SavedScan } from "./submissions";
 
 const RANKED = new Set(["ranked", "approved"]);
 export const TOLERANCE = 0.05;
-const HARD = ["HR", "DT", "NC", "HD", "FL"];
+const HARD = ["HR", "DT", "HD", "FL"];
+const CLASSIC = "CL";
 const EASY = ["EZ", "HT", "NF"];
 const SHARES = { quarter: 0.25, half: 0.5, threeQuarters: 0.75, all: 1 } as const;
 const PP_SHARES = { ppQuarter: 0.25, ppHalf: 0.5 } as const;
@@ -123,7 +124,9 @@ export function fixScoresOf(body: string): FixScore[] | null {
       return [];
     }
     const accuracy = finite(score.accuracy) ? score.accuracy : 0;
-    const mods = Array.isArray(score.mods) ? score.mods.map((mod) => fieldsOf(mod)?.acronym).filter((acronym): acronym is string => typeof acronym === "string") : [];
+    const mods = Array.isArray(score.mods)
+      ? score.mods.map((mod) => fieldsOf(mod)?.acronym).filter((acronym): acronym is string => typeof acronym === "string" && acronym !== CLASSIC)
+      : [];
     return [
       {
         pp: score.pp,
@@ -138,9 +141,16 @@ export function fixScoresOf(body: string): FixScore[] | null {
   });
 }
 
+function normal(mods: string[]): Set<string> {
+  return new Set(mods.filter((mod) => mod !== CLASSIC).map((mod) => (mod === "NC" ? "DT" : mod)));
+}
+
 function harder(before: string[], after: string[]): boolean {
-  const added = after.filter((mod) => !before.includes(mod));
-  return added.some((mod) => HARD.includes(mod)) && !added.some((mod) => EASY.includes(mod));
+  const was = normal(before);
+  const now = normal(after);
+  const added = [...now].filter((mod) => !was.has(mod));
+  const dropped = [...was].filter((mod) => !now.has(mod));
+  return added.some((mod) => HARD.includes(mod)) && !added.some((mod) => EASY.includes(mod)) && !dropped.some((mod) => HARD.includes(mod));
 }
 
 export function fixOf(row: { lost_pp: number; first_at: number; mods: string[] }, scores: FixScore[]): Fix | null {

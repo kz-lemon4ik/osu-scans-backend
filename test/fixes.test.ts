@@ -6,7 +6,7 @@ import worker from "../src/index";
 import { bearer, fakeOsu, lostRow, publish, scanOf } from "./helpers";
 
 const nowS = () => Math.floor(Date.now() / 1000);
-const MADE = 1_790_000_000;
+const MADE = Math.floor(Date.now() / 1000) - 7200;
 
 function scanWith(osuId: number, ids: number[], made = MADE, extra: { loved?: number[]; online?: [number, number][] } = {}) {
   const lost = [...ids.map((id) => lostRow(id)), ...(extra.loved ?? []).map((id) => ({ ...lostRow(id), status: "loved" }))];
@@ -245,6 +245,41 @@ describe("checks with osu!", () => {
     ]);
   });
 
+  it("leaves rows untouched and ends the tick when osu! answers with an error", async () => {
+    await seed([{ osu_id: 7, beatmap_id: 1, in_scan: 0 }]);
+    const osu = scoresAt(7, () => new Response("bad gateway", { status: 502 }));
+    try {
+      await checkProgress(env, nowS());
+    } finally {
+      osu.restore();
+    }
+    expect(await stateOf(7, 1)).toMatchObject({ state: "pending", tries: 0, checked_at: null });
+  });
+
+  it("never drops a play that left the scan because osu! kept answering badly", async () => {
+    await seed([{ osu_id: 7, beatmap_id: 1, in_scan: 0 }]);
+    const osu = scoresAt(7, () => new Response("<html>", { status: 200 }));
+    try {
+      for (let tick = 0; tick < 3; tick += 1) {
+        await checkProgress(env, nowS());
+      }
+    } finally {
+      osu.restore();
+    }
+    expect(await stateOf(7, 1)).toMatchObject({ state: "open", tries: 0 });
+  });
+
+  it("takes one queued map per player in turn so one backlog does not hold up others", async () => {
+    await seed([...[1, 2, 3, 4, 5, 6].map((beatmap_id) => ({ osu_id: 7, beatmap_id })), { osu_id: 8, beatmap_id: 9 }]);
+    const osu = fakeOsu((url) => (url.pathname.endsWith("/all") ? Response.json({ scores: [] }) : undefined));
+    try {
+      await checkProgress(env, nowS());
+      expect(osu.apiCalls().map((call) => call.url.pathname)).toContain("/api/v2/beatmaps/9/scores/users/8/all");
+    } finally {
+      osu.restore();
+    }
+  });
+
   it("checks the longest-waiting rows first across players", async () => {
     await seed([
       { osu_id: 7, beatmap_id: 1, checked_at: 500 },
@@ -361,5 +396,35 @@ describe("the progress page", () => {
       osu.restore();
     }
     expect(await stateOf(7, 1)).toMatchObject({ state: "fixed", fixed_at: 1_795_608_000 });
+  });
+});
+
+describe("timing and medals of scans", () => {
+  it("times a scan by the server clock, so a scan dated years back cannot turn old scores into fixes", async () => {
+    await publish(7, scanWith(7, [1], 1_212_300_000, { online: [[1, 250]] }));
+    await trackProgress(env, nowS());
+    const listed = await env.DB.prepare("SELECT first_at FROM fix_list WHERE osu_id = 7").first<{ first_at: number }>();
+    expect(listed?.first_at).toBeGreaterThan(nowS() - 2 * 86400);
+    const osu = scoresAt(7, () => Response.json({ scores: [onlineScore({ pp: 250, ended_at: "2020-01-01T00:00:00Z" })] }));
+    try {
+      await checkProgress(env, nowS());
+    } finally {
+      osu.restore();
+    }
+    expect(await stateOf(7, 1)).toMatchObject({ state: "open", fixed_at: null });
+    expect((await env.DB.prepare("SELECT COUNT(*) AS count FROM medals").first<{ count: number }>())?.count).toBe(0);
+  });
+
+  it("stores a medal that a scan update earns without a check", async () => {
+    await env.DB.batch([
+      fixedRow(1, 10),
+      env.DB.prepare(
+        "INSERT INTO fix_list (osu_id, beatmap_id, lost_pp, kept_pp, played_at, mods, play, first_at, seen_at, later, in_scan, state) VALUES (7, 2, 261, 150, 2, '[]', '{}', ?, ?, 0, 1, 'open')",
+      ).bind(MADE, MADE),
+    ]);
+    await publish(7, scanOf(7, { made_at: MADE, lost: [{ ...lostRow(2), pp: 190 }], lost_total: 1, lost_ranked: 1 }));
+    await trackProgress(env, nowS());
+    const medals = (await env.DB.prepare("SELECT medal, at FROM medals WHERE osu_id = 7").all<{ medal: string; at: number }>()).results;
+    expect(medals).toContainEqual({ medal: "biggest", at: 10 });
   });
 });

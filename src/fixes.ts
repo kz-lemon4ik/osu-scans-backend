@@ -208,7 +208,7 @@ function fixOut(row: Listed): Record<string, unknown> {
   };
 }
 
-export async function progressPage(env: Env, osuId: number, offset: number, limit: number): Promise<Response> {
+export async function progressPage(env: Env, osuId: number, offset: number, limit: number, origin: string): Promise<Response> {
   const listed = await env.DB.prepare("SELECT 1 FROM submissions WHERE osu_id = ? AND visibility = 'public' AND status IN ('unverified', 'verified') LIMIT 1")
     .bind(osuId)
     .first();
@@ -217,6 +217,11 @@ export async function progressPage(env: Env, osuId: number, offset: number, limi
   }
   const take = Math.min(PAGE_LIMIT, Math.max(1, Number.isFinite(limit) ? Math.floor(limit) : PAGE_SIZE));
   const skip = Math.max(0, Number.isFinite(offset) ? Math.floor(offset) : 0);
+  const key = new Request(`${origin}/api/v1/progress/${osuId}?offset=${skip}&limit=${take}`);
+  const cached = await caches.default.match(key);
+  if (cached) {
+    return cached;
+  }
   const { list, earned } = await loadList(env, osuId);
   const [page, later] = await env.DB.batch<Listed | { count: number }>([
     env.DB.prepare("SELECT beatmap_id, lost_pp, kept_pp, play, fix, fixed_at FROM fix_list WHERE osu_id = ? AND state = 'fixed' ORDER BY fixed_at DESC, beatmap_id LIMIT ? OFFSET ?").bind(osuId, take, skip),
@@ -233,5 +238,6 @@ export async function progressPage(env: Env, osuId: number, offset: number, limi
     fixes_total: fixed,
   });
   answer.headers.set("cache-control", "public, max-age=60");
+  await caches.default.put(key, answer.clone());
   return answer;
 }

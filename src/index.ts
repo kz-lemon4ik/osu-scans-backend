@@ -182,18 +182,9 @@ export default {
     }
     const progress = url.pathname.match(/^\/api\/v1\/progress\/(\d{1,10})$/);
     if (progress) {
-      if (request.method !== "GET") {
-        return json({ error: "method_not_allowed" }, 405, { allow: "GET" });
-      }
-      const cached = await caches.default.match(request);
-      if (cached) {
-        return cached;
-      }
-      const answer = await progressPage(env, Number(progress[1]), Number(url.searchParams.get("offset") ?? "0"), Number(url.searchParams.get("limit") ?? "20"));
-      if (answer.status === 200) {
-        await caches.default.put(request, answer.clone());
-      }
-      return answer;
+      return request.method === "GET"
+        ? progressPage(env, Number(progress[1]), Number(url.searchParams.get("offset") ?? "0"), Number(url.searchParams.get("limit") ?? "20"), url.origin)
+        : json({ error: "method_not_allowed" }, 405, { allow: "GET" });
     }
     const page = url.pathname.match(/^\/api\/submissions\/([^/]+)$/);
     if (page) {

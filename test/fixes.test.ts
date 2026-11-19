@@ -412,11 +412,11 @@ describe("the progress page", () => {
   it("is public only while the player has a published scan", async () => {
     const id = await publish(7, scanWith(7, [1]));
     await trackProgress(env, nowS());
-    expect((await SELF.fetch("https://api.test/api/v1/progress/7?offset=0")).status).toBe(200);
+    expect((await SELF.fetch("https://api.test/api/v1/progress/7")).status).toBe(200);
     await env.DB.prepare("UPDATE submissions SET visibility = 'private' WHERE id = ?").bind(id).run();
-    expect((await SELF.fetch("https://api.test/api/v1/progress/7?offset=1")).status).toBe(404);
+    expect((await SELF.fetch("https://api.test/api/v1/progress/7")).status).toBe(404);
     await env.DB.prepare("UPDATE submissions SET visibility = 'public', status = 'hidden' WHERE id = ?").bind(id).run();
-    expect((await SELF.fetch("https://api.test/api/v1/progress/7?offset=2")).status).toBe(404);
+    expect((await SELF.fetch("https://api.test/api/v1/progress/7")).status).toBe(404);
   });
 
   it("gives a player without ranked lost plays zeros and thirteen locked medals", async () => {
@@ -459,6 +459,14 @@ describe("the progress page", () => {
     await env.DB.batch([plainRow(1, "open"), plainRow(2, "open"), plainRow(3, "gone")]);
     await env.DB.prepare("UPDATE fix_list SET later = 1 WHERE beatmap_id IN (2, 3)").run();
     expect((await page("?offset=0&limit=3")).later).toBe(1);
+  });
+
+  it("keeps one cached copy of a page whatever else the address carries", async () => {
+    await publish(7, scanWith(7, [9]));
+    await env.DB.batch([plainRow(1, "open")]);
+    expect((await (await SELF.fetch("https://api.test/api/v1/progress/7?offset=0&limit=6")).json<{ total: number }>()).total).toBe(1);
+    await env.DB.batch([plainRow(2, "open")]);
+    expect((await (await SELF.fetch("https://api.test/api/v1/progress/7?limit=6&offset=0&noise=1")).json<{ total: number }>()).total).toBe(1);
   });
 
   it("keeps the progress page for a minute at the edge", async () => {

@@ -245,15 +245,48 @@ describe("checks with osu!", () => {
     ]);
   });
 
-  it("leaves rows untouched and ends the tick when osu! answers with an error", async () => {
-    await seed([{ osu_id: 7, beatmap_id: 1, in_scan: 0 }]);
-    const osu = scoresAt(7, () => new Response("bad gateway", { status: 502 }));
+  it("ends the tick on an osu! error and counts the error against that map only", async () => {
+    await seed([{ osu_id: 7, beatmap_id: 1, in_scan: 0 }, { osu_id: 8, beatmap_id: 2 }]);
+    const osu = fakeOsu((url) => (url.pathname.endsWith("/all") ? new Response("bad gateway", { status: 502 }) : undefined));
     try {
+      await checkProgress(env, nowS());
+      expect(osu.apiCalls()).toHaveLength(1);
+    } finally {
+      osu.restore();
+    }
+    expect(await stateOf(7, 1)).toMatchObject({ state: "pending", tries: 1 });
+    expect(await stateOf(8, 2)).toMatchObject({ state: "pending", tries: 0, checked_at: null });
+  });
+
+  it("moves a map osu! keeps failing on to the back of the queue so other maps still get checked", async () => {
+    await seed([{ osu_id: 7, beatmap_id: 1 }, { osu_id: 8, beatmap_id: 2 }]);
+    const osu = fakeOsu((url) => {
+      if (url.pathname === "/api/v2/beatmaps/1/scores/users/7/all") {
+        return new Response("server error", { status: 500 });
+      }
+      return url.pathname === "/api/v2/beatmaps/2/scores/users/8/all" ? Response.json({ scores: [] }) : undefined;
+    });
+    try {
+      await checkProgress(env, nowS());
       await checkProgress(env, nowS());
     } finally {
       osu.restore();
     }
-    expect(await stateOf(7, 1)).toMatchObject({ state: "pending", tries: 0, checked_at: null });
+    expect(await stateOf(8, 2)).toMatchObject({ state: "open" });
+    expect(await stateOf(7, 1)).toMatchObject({ state: "pending", tries: 2 });
+  });
+
+  it("returns a map to the list after three osu! errors, never out of it", async () => {
+    await seed([{ osu_id: 7, beatmap_id: 1, in_scan: 0 }]);
+    const osu = scoresAt(7, () => new Response("unavailable", { status: 503 }));
+    try {
+      for (let tick = 0; tick < 3; tick += 1) {
+        await checkProgress(env, nowS());
+      }
+    } finally {
+      osu.restore();
+    }
+    expect(await stateOf(7, 1)).toMatchObject({ state: "open", tries: 0 });
   });
 
   it("never drops a play that left the scan because osu! kept answering badly", async () => {

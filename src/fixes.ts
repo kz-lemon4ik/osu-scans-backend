@@ -151,17 +151,22 @@ export async function checkProgress(env: Env, nowS: number): Promise<void> {
   const changed = new Set<number>();
   for (const row of results) {
     const answer = await gateOf(env).lane(`/beatmaps/${row.beatmap_id}/scores/users/${row.osu_id}/all?ruleset=osu`, SCORES_VERSION);
-    if (answer.kind !== "ok" || (answer.status !== 200 && answer.status !== 404)) {
+    if (answer.kind !== "ok") {
       break;
     }
-    const scores = answer.status === 404 ? [] : fixScoresOf(answer.body);
+    const failed = answer.status !== 200 && answer.status !== 404;
+    const scores = failed ? null : answer.status === 404 ? [] : fixScoresOf(answer.body);
     try {
       await settle(env, row, scores, nowS);
+      if (scores !== null) {
+        changed.add(row.osu_id);
+      }
     } catch {
       await env.DB.prepare("UPDATE fix_list SET tries = tries + 1, checked_at = ? WHERE osu_id = ? AND beatmap_id = ?").bind(nowS, row.osu_id, row.beatmap_id).run();
-      continue;
     }
-    changed.add(row.osu_id);
+    if (failed) {
+      break;
+    }
   }
   for (const osuId of changed) {
     await recordMedals(env, osuId);

@@ -2,7 +2,7 @@ import { lostScore } from "./hall";
 import type { SavedScan } from "./submissions";
 
 const RANKED = new Set(["ranked", "approved"]);
-const TOLERANCE = 0.05;
+export const TOLERANCE = 0.05;
 const HARD = ["HR", "DT", "NC", "HD", "FL"];
 const EASY = ["EZ", "HT", "NF"];
 const SHARES = { quarter: 0.25, half: 0.5, threeQuarters: 0.75, all: 1 } as const;

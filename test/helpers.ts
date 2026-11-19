@@ -1,6 +1,6 @@
-import { env } from "cloudflare:test";
+import { SELF, env } from "cloudflare:test";
 import { expect, vi } from "vitest";
-import { createSession } from "../src/auth";
+import { createSession, saveAccount } from "../src/auth";
 import type { Env } from "../src/env";
 
 export interface OsuCall {
@@ -129,4 +129,21 @@ export function csproj(version: string): string {
     "    </ItemGroup>",
     "</Project>",
   ].join("\n");
+}
+
+export async function publish(osuId: number, scan: Record<string, unknown>, status = "verified"): Promise<string> {
+  await saveAccount(env.DB, { id: osuId, username: `Player${osuId}`, previous_usernames: [] }, Math.floor(Date.now() / 1000));
+  await env.DB.prepare("UPDATE submissions SET created_at = created_at - 3601 WHERE osu_id = ?").bind(osuId).run();
+  await env.DB.prepare("UPDATE submission_log SET at = at - 3601 WHERE osu_id = ?").bind(osuId).run();
+  const headers = await bearer(osuId);
+  const sent = await SELF.fetch("https://api.test/api/v1/submissions", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ app: "0.7.27", formula: "2026.1026.0", scan }),
+  });
+  expect(sent.status).toBe(201);
+  const { id } = await sent.json<{ id: string }>();
+  await SELF.fetch(`https://api.test/api/v1/submissions/${id}/publish`, { method: "POST", headers });
+  await env.DB.prepare("UPDATE submissions SET status = ? WHERE id = ?").bind(status, id).run();
+  return id;
 }

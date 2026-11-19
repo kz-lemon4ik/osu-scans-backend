@@ -1,9 +1,8 @@
 import { SELF, env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import { saveAccount } from "../src/auth";
 import { fillPlays, playsOf } from "../src/plays";
 import type { SavedScan } from "../src/submissions";
-import { bearer, lostRow, scanOf } from "./helpers";
+import { bearer, lostRow, publish, scanOf } from "./helpers";
 
 const nowS = () => Math.floor(Date.now() / 1000);
 
@@ -31,23 +30,6 @@ function scanWith(osuId: number, rows: ReturnType<typeof lost>[], made = 1_790_0
       online: [],
     },
   });
-}
-
-async function publish(osuId: number, scan: Record<string, unknown>, status = "verified"): Promise<string> {
-  await saveAccount(env.DB, { id: osuId, username: `Player${osuId}`, previous_usernames: [] }, nowS());
-  await env.DB.prepare("UPDATE submissions SET created_at = created_at - 3601 WHERE osu_id = ?").bind(osuId).run();
-  await env.DB.prepare("UPDATE submission_log SET at = at - 3601 WHERE osu_id = ?").bind(osuId).run();
-  const headers = await bearer(osuId);
-  const sent = await SELF.fetch("https://api.test/api/v1/submissions", {
-    method: "POST",
-    headers,
-    body: JSON.stringify({ app: "0.7.27", formula: "2026.1026.0", scan }),
-  });
-  expect(sent.status).toBe(201);
-  const { id } = await sent.json<{ id: string }>();
-  await SELF.fetch(`https://api.test/api/v1/submissions/${id}/publish`, { method: "POST", headers });
-  await env.DB.prepare("UPDATE submissions SET status = ? WHERE id = ?").bind(status, id).run();
-  return id;
 }
 
 async function list(query = ""): Promise<{ total: number; rows: Record<string, unknown>[] }> {

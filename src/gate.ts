@@ -44,6 +44,23 @@ interface BeatmapJson {
   status: string;
 }
 
+export type CrawlAnswer = { kind: "ran" } | { kind: "busy" } | { kind: "idle" };
+
+type Listed = "ranked" | "loved";
+
+interface Crawl {
+  status: Listed;
+  from: string;
+  cursor: string | null;
+  newest: Record<Listed, string | null>;
+  doneAt: number | null;
+}
+
+interface SearchPage {
+  sets: Record<string, unknown>[];
+  cursor: string | null;
+}
+
 const CACHE_MS = 5 * 60_000;
 const TOKEN_MARGIN_MS = 5 * 60_000;
 const PLAYER_HEADROOM = 5;
@@ -64,6 +81,10 @@ const LANE_FREE_SLOTS = PLAYER_HEADROOM + 10;
 const MIN_RATE = LANE_FREE_SLOTS + 2;
 const MD5 = /^[0-9a-f]{32}$/;
 const USER_PATH = /^\/users\/[^/]+\/osu\?key=(id|username)$/;
+const CRAWL_FROM = "2007-01-01";
+const CRAWL_PAGE = 50;
+const CRAWL_AGAIN_MS = 24 * 3_600_000;
+const SET_FIELDS = ["id", "artist", "title", "creator", "status", "ranked_date", "user_id"];
 
 export function limits(env: Env): { rate: number; ceiling: number; accountCeiling: number; inline: number } {
   const rate = Number(env.OSU_RATE_PER_MINUTE);
@@ -369,6 +390,39 @@ export class OsuGate extends DurableObject<Env> {
     return this.fetchCached(path, version, token, now);
   }
 
+  async crawl(): Promise<CrawlAnswer> {
+    const { rate, ceiling } = limits(this.env);
+    const now = Date.now();
+    let crawl = (await this.ctx.storage.get<Crawl>("crawl")) ?? {
+      status: "ranked",
+      from: CRAWL_FROM,
+      cursor: null,
+      newest: { ranked: null, loved: null },
+      doneAt: null,
+    };
+    if (crawl.doneAt !== null) {
+      if (now - crawl.doneAt < CRAWL_AGAIN_MS) {
+        return { kind: "idle" };
+      }
+      crawl = { ...crawl, status: "ranked", from: dayOf(crawl.newest.ranked), cursor: null, doneAt: null };
+    }
+    if (this.pausedUntil > now || this.playersDue(now) || this.overCeiling(ceiling)) {
+      return { kind: "busy" };
+    }
+    const token = await this.freshToken(now);
+    if ((await this.takeSlots(token ? 1 : 2, now, rate - LANE_FREE_SLOTS, rate)) > 0) {
+      return { kind: "busy" };
+    }
+    this.counted(LANE);
+    const page = await this.searchPage(crawl, token, now);
+    if (page === null) {
+      return { kind: "busy" };
+    }
+    await this.store(page.sets.flatMap(standardMapsOf), [], [], now);
+    await this.ctx.storage.put("crawl", nextCrawl(crawl, page, now));
+    return { kind: "ran" };
+  }
+
   async peek(path: string): Promise<GateAnswer> {
     this.purgeCache(Date.now());
     return this.cached(path) ?? { kind: "unavailable" };
@@ -413,6 +467,40 @@ export class OsuGate extends DurableObject<Env> {
       await this.scheduleCachePurge();
     }
     return { kind: "ok", status: response.status, body };
+  }
+
+  private async searchPage(crawl: Crawl, token: Token | undefined, now: number): Promise<SearchPage | null> {
+    const query = new URLSearchParams({ m: "0", s: crawl.status, sort: "ranked_asc", q: `ranked>=${crawl.from}` });
+    if (crawl.cursor !== null) {
+      query.set("cursor_string", crawl.cursor);
+    }
+    let response: Response;
+    try {
+      response = await getApi(`/beatmapsets/search?${query}`, token ? token.value : await this.renewToken(now));
+    } catch {
+      return null;
+    }
+    if (response.status === 401) {
+      await this.ctx.storage.delete("token");
+      return null;
+    }
+    if (response.status === 429) {
+      const after = Number(response.headers.get("retry-after"));
+      this.pausedUntil = now + (Number.isFinite(after) && after > 0 ? after : 60) * 1000;
+      return null;
+    }
+    if (response.status !== 200) {
+      return null;
+    }
+    let data: unknown;
+    try {
+      data = await response.json();
+    } catch {
+      return null;
+    }
+    const page = typeof data === "object" && data !== null ? (data as Record<string, unknown>) : {};
+    const sets = Array.isArray(page.beatmapsets) ? page.beatmapsets.filter((set): set is Record<string, unknown> => typeof set === "object" && set !== null) : [];
+    return { sets, cursor: typeof page.cursor_string === "string" ? page.cursor_string : null };
   }
 
   private remember(path: string, status: number, body: string, now: number): void {
@@ -702,6 +790,34 @@ function otherUserPath(path: string, body: string): string | null {
     return `/users/${encodeURIComponent(fields.username)}/osu?key=username`;
   }
   return null;
+}
+
+function dayOf(date: string | null): string {
+  return date === null ? CRAWL_FROM : date.slice(0, 10);
+}
+
+function standardMapsOf(set: Record<string, unknown>): BeatmapJson[] {
+  const beatmapset = Object.fromEntries(SET_FIELDS.filter((field) => field in set).map((field) => [field, set[field]]));
+  const maps = Array.isArray(set.beatmaps) ? set.beatmaps : [];
+  return maps
+    .filter((map): map is Record<string, unknown> => typeof map === "object" && map !== null && map.mode === "osu" && Number.isInteger(map.id))
+    .map((map) => ({ ...map, beatmapset }) as unknown as BeatmapJson);
+}
+
+function nextCrawl(crawl: Crawl, page: SearchPage, now: number): Crawl {
+  const last = page.sets.at(-1)?.ranked_date;
+  const seen = crawl.newest[crawl.status];
+  const newest = typeof last === "string" && (seen === null || last > seen) ? { ...crawl.newest, [crawl.status]: last } : crawl.newest;
+  if (page.cursor !== null) {
+    return { ...crawl, cursor: page.cursor, newest };
+  }
+  if (page.sets.length >= CRAWL_PAGE && typeof last === "string") {
+    return { ...crawl, from: dayOf(last), cursor: null, newest };
+  }
+  if (crawl.status === "ranked") {
+    return { ...crawl, status: "loved", from: dayOf(newest.loved), cursor: null, newest };
+  }
+  return { ...crawl, cursor: null, newest, doneAt: now };
 }
 
 export function chunked<T>(items: T[], size: number): T[][] {

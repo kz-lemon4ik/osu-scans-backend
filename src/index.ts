@@ -13,6 +13,7 @@ import { release } from "./releases";
 import { admin } from "./admin";
 import { checkFormula } from "./formula";
 import { DAILY, sweep } from "./sweep";
+import { crawlCatalog } from "./catalog";
 
 export { OsuGate } from "./gate";
 
@@ -268,7 +269,11 @@ export default {
     ctx.waitUntil(
       controller.cron === DAILY
         ? runAll([() => sweep(env, nowS), () => reportStalled(env, nowS), () => checkFormula(env, nowS)])
-        : runAll([() => runChecks(env, nowS), () => fillPlays(env, nowS)], [() => trackProgress(env, nowS).then(() => checkProgress(env, nowS))]),
+        : runAll(
+            [() => runChecks(env, nowS), () => fillPlays(env, nowS)],
+            [() => trackProgress(env, nowS).then(() => checkProgress(env, nowS))],
+            [() => crawlCatalog(env)],
+          ),
     );
   },
 } satisfies ExportedHandler<Env>;

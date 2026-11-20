@@ -201,7 +201,7 @@ export default {
       } catch {
         return json({ error: "not_found" }, 404);
       }
-      return USERNAME.test(identifier) ? player(env, identifier, pageOf(url)) : json({ error: "not_found" }, 404);
+      return USERNAME.test(identifier) ? player(env, identifier, pageOf(url), url.origin) : json({ error: "not_found" }, 404);
     }
     const replay = url.pathname.match(/^\/api\/v1\/submissions\/([A-Za-z0-9_-]{22})\/replays\/(\d{1,5})$/);
     if (replay) {

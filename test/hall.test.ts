@@ -1,6 +1,7 @@
 import { SELF, env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { createSession, saveAccount } from "../src/auth";
+import { keyOf } from "../src/scans";
 import { bearer, lostRow, scanOf } from "./helpers";
 
 const nowS = () => Math.floor(Date.now() / 1000);
@@ -145,12 +146,75 @@ describe("hall of fame", () => {
       verified: false,
       hall_rank: 1,
       potential_rank: null,
+      include_all: false,
     });
     const all = await (await SELF.fetch("https://api.test/api/submissions/Synthetic?limit=500")).json<{ lost_scores: unknown[] }>();
     expect(all.lost_scores).toHaveLength(3);
     const missing = await SELF.fetch("https://api.test/api/submissions/Nobody");
     expect(missing.status).toBe(404);
     expect(await missing.json()).toEqual({ error: "not_found" });
+  });
+
+  it("opens a profile by id first, even when another player is named that number", async () => {
+    await account(7, "Synthetic");
+    await account(8, "7");
+    await scanFor(7, scanOf(7));
+    await scanFor(8, scanOf(8));
+    const body = await (await SELF.fetch("https://api.test/api/submissions/7?limit=0")).json<{ metadata: { user_id: number } }>();
+    expect(body.metadata.user_id).toBe(7);
+    expect((await (await SELF.fetch("https://api.test/api/submissions/synthetic?limit=0")).json<{ metadata: { user_id: number } }>()).metadata.user_id).toBe(7);
+  });
+
+  it("says whether the scan included loved and unranked maps", async () => {
+    await account(7, "Synthetic");
+    await account(8, "Other");
+    await scanFor(7, { ...scanOf(7), include_all: true });
+    await scanFor(8, scanOf(8));
+    const includes = async (osuId: number) => (await (await SELF.fetch(`https://api.test/api/submissions/${osuId}?limit=0`)).json<{ include_all: boolean | null }>()).include_all;
+    expect([await includes(7), await includes(8)]).toEqual([true, false]);
+  });
+
+  it("answers the badge from the numbers kept with the scan, without its file", async () => {
+    await account(7, "Synthetic");
+    const id = await scanFor(7, scanOf(7, { lost: [lostRow(1), lostRow(2), lostRow(3)], lost_total: 3, lost_ranked: 3 }));
+    await env.SUBMISSIONS.delete(keyOf(id));
+    const badge = await SELF.fetch("https://api.test/api/submissions/7?limit=0");
+    expect(badge.status).toBe(200);
+    expect(await badge.json()).toMatchObject({
+      summary_stats: { current_pp: 1000, potential_pp: 1054.5, current_accuracy: 98.1, potential_accuracy: 98, lost_in_top: 2 },
+      lost_scores: [],
+      total_count: 3,
+      hall_rank: 1,
+    });
+  });
+
+  it("fills the numbers of a scan saved before they were kept, once", async () => {
+    await account(7, "Synthetic");
+    const id = await scanFor(7, scanOf(7));
+    await env.DB.prepare("UPDATE submissions SET current_accuracy = NULL, potential_accuracy = NULL, lost_in_top = NULL, include_all = NULL WHERE id = ?").bind(id).run();
+    expect((await SELF.fetch("https://api.test/api/submissions/7?limit=0")).status).toBe(200);
+    expect(await env.DB.prepare("SELECT current_accuracy, potential_accuracy, lost_in_top, include_all FROM submissions WHERE id = ?").bind(id).first()).toEqual({
+      current_accuracy: 98.1,
+      potential_accuracy: 98,
+      lost_in_top: 2,
+      include_all: 0,
+    });
+    await env.SUBMISSIONS.delete(keyOf(id));
+    expect((await SELF.fetch("https://api.test/api/submissions/7?limit=0&offset=1")).status).toBe(200);
+  });
+
+  it("keeps the player page a minute at the edge and drops it at once when the scan is unpublished", async () => {
+    await account(7, "Synthetic");
+    const id = await scanFor(7, scanOf(7));
+    const first = await SELF.fetch("https://api.test/api/submissions/7?offset=0&limit=2");
+    expect(first.headers.get("cache-control")).toBe("private, no-cache");
+    expect((await first.json<{ potential_rank: number | null }>()).potential_rank).toBeNull();
+    await env.DB.prepare("UPDATE submissions SET potential_rank = 5 WHERE id = ?").bind(id).run();
+    const second = await SELF.fetch("https://api.test/api/submissions/7?limit=2&offset=0&noise=1");
+    expect(second.headers.get("cache-control")).toBe("private, no-cache");
+    expect((await second.json<{ potential_rank: number | null }>()).potential_rank).toBeNull();
+    await env.DB.prepare("UPDATE submissions SET visibility = 'private' WHERE id = ?").bind(id).run();
+    expect((await SELF.fetch("https://api.test/api/submissions/7?offset=0&limit=2")).status).toBe(404);
   });
 
   it("carries the potential rank osu!daily gave for the shown scan", async () => {
@@ -173,7 +237,7 @@ describe("hall of fame", () => {
     ]);
     const odd = { ...scanOf(7), potential: { ...scanOf(7).potential, rows: [{ ...good, grade: "<b>", mods: "x<y" }, ...Array.from({ length: 250 }, () => good)] } };
     await env.SUBMISSIONS.put(`submissions/${id}.json.gz`, await gzip(JSON.stringify(odd)));
-    const capped = await (await SELF.fetch("https://api.test/api/submissions/7?with=potential")).json<{ potential_top: Record<string, unknown>[] }>();
+    const capped = await (await SELF.fetch("https://api.test/api/submissions/7?with=potential&limit=49")).json<{ potential_top: Record<string, unknown>[] }>();
     expect(capped.potential_top).toHaveLength(200);
     expect(capped.potential_top[0]).toMatchObject({ rank: null, mods: [] });
   });

@@ -1,8 +1,7 @@
 import { sessionOf } from "./auth";
 import type { Env } from "./env";
-import { filesOf } from "./replays";
 import { loadScan } from "./scans";
-import { GRADES, MODS, TOP_ROWS, json, ownList, type SavedScan } from "./submissions";
+import { GRADES, MODS, TOP_ROWS, json, keptNumbers, ownList, privately, type SavedScan } from "./submissions";
 
 const PAGE = 50;
 const MAX_PAGE = 100;
@@ -27,6 +26,10 @@ interface Row {
   lost_total: number;
   lost_ranked: number;
   potential_rank: number | null;
+  current_accuracy: number | null;
+  potential_accuracy: number | null;
+  lost_in_top: number | null;
+  include_all: number | null;
 }
 
 interface Page {
@@ -77,7 +80,7 @@ export function pageOf(url: URL): Page {
   const limit = Number(url.searchParams.get("limit") ?? String(PAGE));
   return {
     offset: Number.isInteger(offset) && offset >= 0 ? offset : 0,
-    limit: Number.isInteger(limit) && limit >= 1 ? Math.min(limit, MAX_PAGE) : PAGE,
+    limit: Number.isInteger(limit) && limit >= 0 ? Math.min(limit, MAX_PAGE) : PAGE,
     potential: url.searchParams.get("with") === "potential",
     gap: url.searchParams.get("sort") === "gap",
   };
@@ -115,11 +118,6 @@ export async function table(env: Env, url: URL): Promise<Response> {
       verified: row.status === "verified",
     })),
   });
-}
-
-async function placeOf(db: D1Database, osuId: number): Promise<number | null> {
-  const row = await db.prepare(`${HALL} SELECT place FROM hall WHERE osu_id = ?`).bind(osuId).first<{ place: number }>();
-  return row?.place ?? null;
 }
 
 export function lostScore(row: Record<string, unknown>, replay: string | null): Record<string, unknown> {
@@ -164,10 +162,10 @@ function gapOf(row: Record<string, unknown>): number {
   return pp !== null && kept !== null ? pp - kept : Number.NEGATIVE_INFINITY;
 }
 
-function detail(row: Row, scan: SavedScan, page: Page, files: Map<number, string>, place: number | null): Record<string, unknown> {
-  const listed = rowsOf(scan);
+function detail(row: Row, scan: SavedScan | null, page: Page, files: Map<number, string>, place: number | null): Record<string, unknown> {
+  const listed = scan ? rowsOf(scan) : [];
   const shownRows = page.gap ? [...listed].sort((a, b) => gapOf(b.row) - gapOf(a.row) || a.index - b.index) : listed;
-  const potential = rowOf(scan.potential) ?? {};
+  const potential = rowOf(scan?.potential) ?? {};
   const body: Record<string, unknown> = {
     metadata: { analysis_timestamp: iso(row.made_at), user_identifier: row.username, user_id: row.osu_id },
     summary_stats: {
@@ -177,15 +175,16 @@ function detail(row: Row, scan: SavedScan, page: Page, files: Map<number, string
       potential_pp: row.potential_pp,
       delta_pp: row.lost_pp,
       current_global_rank: row.global_rank ?? 0,
-      current_accuracy: numberOr(potential.current_accuracy),
-      potential_accuracy: numberOr(potential.potential_accuracy),
-      lost_in_top: numberOr(potential.lost_in_top),
+      current_accuracy: row.current_accuracy,
+      potential_accuracy: row.potential_accuracy,
+      lost_in_top: row.lost_in_top,
     },
     lost_scores: shownRows.slice(page.offset, page.offset + page.limit).map(({ row: lost, index }) => lostScore(lost, files.get(index) ?? null)),
-    total_count: shownRows.length,
+    total_count: scan ? shownRows.length : row.lost_total,
     verified: row.status === "verified",
     hall_rank: place,
     potential_rank: row.potential_rank,
+    include_all: row.include_all === null ? null : row.include_all === 1,
   };
   if (page.potential) {
     const top = Array.isArray(potential.rows) ? potential.rows.slice(0, TOP_ROWS) : [];
@@ -197,44 +196,82 @@ function detail(row: Row, scan: SavedScan, page: Page, files: Map<number, string
   return body;
 }
 
-const ROW = "SELECT s.id, s.osu_id, a.username, s.made_at, s.visibility, s.status, s.current_pp, s.potential_pp, s.lost_pp, s.global_rank, s.lost_total, s.lost_ranked, s.potential_rank FROM submissions s JOIN accounts a ON a.osu_id = s.osu_id";
+const ROW =
+  "SELECT s.id, s.osu_id, a.username, s.made_at, s.visibility, s.status, s.current_pp, s.potential_pp, s.lost_pp, s.global_rank, s.lost_total, s.lost_ranked, s.potential_rank, s.current_accuracy, s.potential_accuracy, s.lost_in_top, s.include_all FROM submissions s JOIN accounts a ON a.osu_id = s.osu_id";
 
-async function accountOfIdentifier(db: D1Database, identifier: string): Promise<number | null> {
-  const byName = await db.prepare("SELECT osu_id FROM accounts WHERE username = ? COLLATE NOCASE").bind(identifier).first<{ osu_id: number }>();
+async function accountByName(db: D1Database, name: string): Promise<number | null> {
+  const byName = await db.prepare("SELECT osu_id FROM accounts WHERE username = ? COLLATE NOCASE").bind(name).first<{ osu_id: number }>();
   if (byName) {
     return byName.osu_id;
   }
   const byPrevious = await db
     .prepare("SELECT a.osu_id FROM accounts a, json_each(a.previous_names) p WHERE p.value = ? COLLATE NOCASE LIMIT 1")
-    .bind(identifier)
+    .bind(name)
     .first<{ osu_id: number }>();
-  if (byPrevious) {
-    return byPrevious.osu_id;
-  }
+  return byPrevious?.osu_id ?? null;
+}
+
+function listedOf(db: D1Database, osuId: number): Promise<Row | null> {
+  return db.prepare(`${ROW} WHERE s.osu_id = ? AND ${SHOWN} ORDER BY s.created_at DESC, s.id DESC LIMIT 1`).bind(osuId).first<Row>();
+}
+
+async function latestOf(db: D1Database, identifier: string): Promise<Row | null> {
   if (/^\d{1,10}$/.test(identifier)) {
-    const byId = await db.prepare("SELECT osu_id FROM accounts WHERE osu_id = ?").bind(Number(identifier)).first<{ osu_id: number }>();
-    return byId?.osu_id ?? null;
+    const row = await listedOf(db, Number(identifier));
+    if (row || (await db.prepare("SELECT 1 FROM accounts WHERE osu_id = ?").bind(Number(identifier)).first())) {
+      return row;
+    }
   }
-  return null;
+  const osuId = await accountByName(db, identifier);
+  return osuId === null ? null : listedOf(db, osuId);
 }
 
-async function shown(env: Env, row: Row | null, page: Page, latest: boolean): Promise<Response> {
-  const scan = row ? await loadScan(env, row.id) : null;
-  if (!row || !scan) {
+async function shown(env: Env, found: Row | null, page: Page, latest: boolean): Promise<Response> {
+  if (!found) {
     return json({ error: "not_found" }, 404);
   }
-  return json(detail(row, scan, page, await filesOf(env, row.id), latest ? await placeOf(env.DB, row.osu_id) : null));
+  let row = found;
+  let scan: SavedScan | null = null;
+  if (row.include_all === null || page.limit > 0 || page.potential) {
+    scan = await loadScan(env, row.id);
+    if (!scan) {
+      return json({ error: "not_found" }, 404);
+    }
+    if (row.include_all === null) {
+      const kept = keptNumbers(scan);
+      row = { ...row, ...kept };
+      await env.DB.prepare("UPDATE submissions SET current_accuracy = ?, potential_accuracy = ?, lost_in_top = ?, include_all = ? WHERE id = ? AND include_all IS NULL")
+        .bind(kept.current_accuracy, kept.potential_accuracy, kept.lost_in_top, kept.include_all, row.id)
+        .run();
+    }
+  }
+  const asked = [
+    ...(page.limit > 0 ? [env.DB.prepare("SELECT row, sha256 FROM submission_replays WHERE submission_id = ?").bind(row.id)] : []),
+    ...(latest ? [env.DB.prepare(`${HALL} SELECT place FROM hall WHERE osu_id = ?`).bind(row.osu_id)] : []),
+  ];
+  const answers = asked.length > 0 ? await env.DB.batch<Record<string, unknown>>(asked) : [];
+  const files = page.limit > 0 ? (answers[0].results as { row: number; sha256: string }[]) : [];
+  const place = latest ? ((answers.at(-1)?.results[0] as { place: number } | undefined)?.place ?? null) : null;
+  return json(detail(row, scan, page, new Map(files.map(({ row: index, sha256 }) => [index, sha256])), place));
 }
 
-export async function player(env: Env, identifier: string, page: Page): Promise<Response> {
-  const osuId = await accountOfIdentifier(env.DB, identifier);
-  if (osuId === null) {
+export async function player(env: Env, identifier: string, page: Page, origin: string): Promise<Response> {
+  const row = await latestOf(env.DB, identifier);
+  if (!row) {
     return json({ error: "not_found" }, 404);
   }
-  const row = await env.DB.prepare(`${ROW} WHERE s.osu_id = ? AND ${SHOWN} ORDER BY s.created_at DESC, s.id DESC LIMIT 1`)
-    .bind(osuId)
-    .first<Row>();
-  return shown(env, row, page, true);
+  const key = new Request(`${origin}/api/submissions/~${row.id}?offset=${page.offset}&limit=${page.limit}${page.potential ? "&with=potential" : ""}${page.gap ? "&sort=gap" : ""}`);
+  const cached = await caches.default.match(key);
+  if (cached) {
+    return privately(cached);
+  }
+  const answer = await shown(env, row, page, true);
+  if (answer.status !== 200) {
+    return answer;
+  }
+  answer.headers.set("cache-control", "public, max-age=60");
+  await caches.default.put(key, answer.clone());
+  return privately(answer);
 }
 
 export async function one(request: Request, env: Env, nowS: number, id: string, page: Page): Promise<Response> {

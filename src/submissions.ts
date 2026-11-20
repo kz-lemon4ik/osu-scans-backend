@@ -56,6 +56,33 @@ export interface Answer {
   status: string;
 }
 
+export interface Kept {
+  current_accuracy: number | null;
+  potential_accuracy: number | null;
+  lost_in_top: number | null;
+  include_all: number;
+}
+
+function finiteOr(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+export function keptNumbers(scan: SavedScan): Kept {
+  const potential = objectOf(scan.potential) ?? {};
+  return {
+    current_accuracy: finiteOr(potential.current_accuracy),
+    potential_accuracy: finiteOr(potential.potential_accuracy),
+    lost_in_top: finiteOr(potential.lost_in_top),
+    include_all: (scan as { include_all?: unknown }).include_all === true ? 1 : 0,
+  };
+}
+
+export function privately(response: Response): Response {
+  const copy = new Response(response.body, response);
+  copy.headers.set("cache-control", "private, no-cache");
+  return copy;
+}
+
 export function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 }
@@ -248,7 +275,7 @@ export async function submit(request: Request, env: Env, nowS: number, ctx: Exec
   await countPut(env, nowS);
   const inserted = await env.DB.batch([
     env.DB.prepare(
-      "INSERT INTO submissions (id, osu_id, created_at, made_at, visibility, status, current_pp, potential_pp, lost_pp, global_rank, lost_total, lost_ranked, app, formula, data_hash, size) SELECT ?, ?, ?, ?, 'private', 'unverified', ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM submission_log WHERE osu_id = ? AND at > ?) < ?",
+      "INSERT INTO submissions (id, osu_id, created_at, made_at, visibility, status, current_pp, potential_pp, lost_pp, global_rank, lost_total, lost_ranked, app, formula, data_hash, size, current_accuracy, potential_accuracy, lost_in_top, include_all) SELECT ?, ?, ?, ?, 'private', 'unverified', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM submission_log WHERE osu_id = ? AND at > ?) < ?",
     ).bind(
       id,
       osuId,
@@ -264,6 +291,7 @@ export async function submit(request: Request, env: Env, nowS: number, ctx: Exec
       sent.formula,
       hash,
       packed.byteLength,
+      ...Object.values(keptNumbers(sent.scan)),
       osuId,
       nowS - HOUR_S,
       PER_HOUR,

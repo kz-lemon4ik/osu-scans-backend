@@ -102,13 +102,6 @@ export async function forgetUnused(env: Env, files: string[]): Promise<void> {
   await removeObjects(env, keys);
 }
 
-export async function filesOf(env: Env, id: string): Promise<Map<number, string>> {
-  const { results } = await env.DB.prepare("SELECT row, sha256 FROM submission_replays WHERE submission_id = ?")
-    .bind(id)
-    .all<{ row: number; sha256: string }>();
-  return new Map(results.map(({ row, sha256 }) => [row, sha256]));
-}
-
 export async function attach(request: Request, env: Env, nowS: number, id: string, row: number, ctx: ExecutionContext): Promise<Response> {
   const osuId = await accountOf(bearerOf(request), env.DB, nowS);
   if (osuId === null) {

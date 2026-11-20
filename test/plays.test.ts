@@ -50,6 +50,27 @@ describe("lost plays across players", () => {
     expect(plays[0].play).not.toHaveProperty("beatmap_md5");
   });
 
+  it("adds lost plays on loved maps from outside the Potential Top and leaves unranked ones out", async () => {
+    const rows = [lost(1, 300, 250), { ...lost(2, 280, 200), status: "loved" }, { ...lost(3, 270, 100), status: "graveyard" }, { ...lost(4, 260, 270), status: "loved" }];
+    const scan = scanOf(6, {
+      made_at: 1_790_000_000,
+      lost: rows,
+      lost_total: rows.length,
+      lost_ranked: 1,
+      potential: { current_pp: 1000, potential_pp: 1050, global_rank: 500, lost_in_top: 1, rows: [top(rows[0], 1)], online: [] },
+    });
+    expect(playsOf(scan as unknown as SavedScan).map((play) => [play.row, play.place, play.gap, play.play.status])).toEqual([
+      [0, 1, 50, "ranked"],
+      [1, 0, 80, "loved"],
+    ]);
+    await publish(6, scan);
+    await fillPlays(env, nowS());
+    expect((await list()).rows.map((row) => [row.pp, row.status, row.place])).toEqual([
+      [280, "loved", null],
+      [300, "ranked", 1],
+    ]);
+  });
+
   it("lists verified shown scans by the pp lost on one map, five plays per player at most", async () => {
     await publish(1, scanWith(1, [1, 2, 3, 4, 5, 6, 7].map((id) => lost(id, 400 - id, 300))));
     await publish(2, scanWith(2, [lost(11, 500, 350), lost(12, 300, 290)]));
@@ -126,5 +147,26 @@ describe("hall of copium pages", () => {
     await publish(6, scanWith(6, [lost(51, 400, 390), lost(52, 380, 300), lost(53, 370, null)]));
     const page = await (await SELF.fetch("https://api.test/api/submissions/6?sort=gap")).json<{ lost_scores: { pp: number }[] }>();
     expect(page.lost_scores.map((score) => score.pp)).toEqual([380, 400, 370]);
+  });
+});
+
+describe("the plays migration", () => {
+  it("makes every public scan fill its plays again, so loved plays join the list", async () => {
+    const rows = [lost(51, 300, 250), { ...lost(52, 280, 200), status: "loved" }];
+    const id = await publish(7, scanOf(7, { lost: rows, lost_total: 2, lost_ranked: 1, potential: { current_pp: 1000, potential_pp: 1050, global_rank: 500, lost_in_top: 1, rows: [top(rows[0], 1)], online: [] } }));
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO lost_plays (submission_id, row, osu_id, place, gap, play) VALUES (?, 0, 7, 1, 50, ?)").bind(id, JSON.stringify(rows[0])),
+      env.DB.prepare("UPDATE submissions SET plays_at = ? WHERE id = ?").bind(nowS(), id),
+    ]);
+    const migration = env.TEST_MIGRATIONS.find((entry) => entry.name.startsWith("0026"));
+    expect(migration).toBeDefined();
+    for (const query of migration?.queries ?? []) {
+      await env.DB.prepare(query).run();
+    }
+    await fillPlays(env, nowS());
+    expect((await list()).rows.map((row) => [row.pp, row.status])).toEqual([
+      [280, "loved"],
+      [300, "ranked"],
+    ]);
   });
 });

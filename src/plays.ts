@@ -1,9 +1,9 @@
 import type { Env } from "./env";
 import { lostScore } from "./hall";
+import { topMatches } from "./matches";
 import { loadScan } from "./scans";
 import { TOP_ROWS, json, type SavedScan } from "./submissions";
 
-const PP_MATCH = 1e-6;
 const PER_PLAYER = 5;
 const FILLS_PER_TICK = 5;
 const PAGE = 50;
@@ -28,21 +28,28 @@ function finite(value: unknown): value is number {
 export function playsOf(scan: SavedScan): Play[] {
   const lost = Array.isArray(scan.lost) ? scan.lost.map(objectOf) : [];
   const top = objectOf(scan.potential)?.rows;
-  const used = new Set<number>();
+  const entries = Array.isArray(top) ? top.slice(0, TOP_ROWS).map(objectOf) : [];
+  const taken = new Set<number>();
   const plays: Play[] = [];
-  for (const value of Array.isArray(top) ? top.slice(0, TOP_ROWS) : []) {
-    const entry = objectOf(value);
-    if (!entry || entry.lost !== true || !finite(entry.pp) || !finite(entry.place) || !finite(entry.beatmap_id)) {
-      continue;
-    }
-    const index = lost.findIndex((row, at) => row !== null && !used.has(at) && row.beatmap_id === entry.beatmap_id && finite(row.pp) && Math.abs(row.pp - (entry.pp as number)) <= PP_MATCH);
-    const row = index >= 0 ? lost[index] : null;
+  const add = (index: number, place: number) => {
+    const row = lost[index];
     if (!row || !finite(row.pp) || !finite(row.kept_pp) || row.pp <= row.kept_pp) {
-      continue;
+      return;
     }
-    used.add(index);
-    plays.push({ row: index, place: entry.place, gap: row.pp - row.kept_pp, play: Object.fromEntries(KEPT.filter((key) => key in row).map((key) => [key, row[key]])) });
-  }
+    taken.add(index);
+    plays.push({ row: index, place, gap: row.pp - row.kept_pp, play: Object.fromEntries(KEPT.filter((key) => key in row).map((key) => [key, row[key]])) });
+  };
+  topMatches(scan).forEach((index, at) => {
+    const place = entries[at]?.place;
+    if (index !== null && finite(place)) {
+      add(index, place);
+    }
+  });
+  lost.forEach((row, index) => {
+    if (row?.status === "loved" && !taken.has(index)) {
+      add(index, 0);
+    }
+  });
   return plays;
 }
 
@@ -91,7 +98,7 @@ export async function plays(env: Env, url: URL): Promise<Response> {
       ...lostScore(JSON.parse(entry.play) as Record<string, unknown>, entry.replay),
       user_id: entry.osu_id,
       username: entry.username,
-      place: entry.place,
+      place: entry.place > 0 ? entry.place : null,
     })),
   });
 }

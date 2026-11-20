@@ -240,7 +240,7 @@ describe("checks with osu!", () => {
     expect(row).toMatchObject({ state: "fixed", fixed_at: 1_795_608_000 });
     expect(JSON.parse(row?.fix ?? "null")).toMatchObject({ pp: 210, lazer: true, fc: false, ss: false });
     const medals = (await env.DB.prepare("SELECT medal, at FROM medals WHERE osu_id = 7 ORDER BY medal").all<{ medal: string; at: number }>()).results;
-    expect(medals.map((medal) => medal.medal)).toEqual(["all", "biggest", "first", "five", "half", "oldest", "ppHalf", "ppQuarter", "quarter", "threeQuarters"]);
+    expect(medals.map((medal) => medal.medal)).toEqual(["all", "biggest", "first", "five", "half", "oldest", "ppHalf", "ppQuarter", "ppThreeQuarters", "quarter", "threeQuarters"]);
     expect(new Set(medals.map((medal) => medal.at))).toEqual(new Set([1_795_608_000]));
   });
 
@@ -503,6 +503,30 @@ describe("checks with osu!", () => {
     expect(await stateOf(7, 1)).toMatchObject({ state: "fixed", fixed_at: 5 });
   });
 
+  it("upgrades a fixed map when a later score adds FC and dates the medal by that score", async () => {
+    await seed([{ osu_id: 7, beatmap_id: 1, checked_at: nowS() - 3600 }]);
+    const stored = { pp: 210, ended_at: 1_795_608_000, grade: "S", accuracy: 98.5, mods: ["HD", "DT"], fc: false, ss: false, harder: false, lazer: true, fc_at: null, ss_at: null, harder_at: null };
+    await env.DB.prepare("UPDATE fix_list SET state = 'fixed', fixed_at = ?, fix = ? WHERE osu_id = 7").bind(1_795_608_000, JSON.stringify(stored)).run();
+    const later = onlineScore({ id: 4_000_000_002, pp: 215, ended_at: "2026-11-26T12:00:00Z", is_perfect_combo: true, legacy_score_id: null });
+    const osu = fakeOsu((url) => {
+      if (url.pathname === "/api/v2/users/7/scores/recent") {
+        return Response.json([recentScore(1)]);
+      }
+      return url.pathname.endsWith("/all") ? Response.json({ scores: [onlineScore({ legacy_score_id: null }), later] }) : undefined;
+    });
+    try {
+      await checkProgress(env, nowS());
+      expect(mapCalls(osu)).toEqual(["/api/v2/beatmaps/1/scores/users/7/all"]);
+    } finally {
+      osu.restore();
+    }
+    const row = await stateOf(7, 1);
+    expect(row).toMatchObject({ state: "fixed", fixed_at: 1_795_608_000 });
+    expect(JSON.parse(row?.fix ?? "null")).toEqual({ ...stored, fc: true, fc_at: 1_795_694_400 });
+    const fc = await env.DB.prepare("SELECT at FROM medals WHERE osu_id = 7 AND medal = 'fc'").first<{ at: number }>();
+    expect(fc?.at).toBe(1_795_694_400);
+  });
+
   it("does not ask osu! about players without a listed public scan", async () => {
     await seed([
       { osu_id: 7, beatmap_id: 1 },
@@ -580,10 +604,10 @@ describe("the progress page", () => {
     expect((await SELF.fetch("https://api.test/api/v1/progress/7")).status).toBe(404);
   });
 
-  it("gives a player without ranked lost plays zeros and thirteen locked medals", async () => {
+  it("gives a player without ranked lost plays zeros and fourteen locked medals", async () => {
     await publish(7, scanWith(7, [], MADE, { loved: [1, 2] }));
     await trackProgress(env, nowS());
-    const ids = ["first", "quarter", "half", "threeQuarters", "all", "ppQuarter", "ppHalf", "biggest", "five", "oldest", "fc", "ss", "harder"];
+    const ids = ["first", "quarter", "half", "threeQuarters", "all", "ppQuarter", "ppHalf", "ppThreeQuarters", "biggest", "five", "oldest", "fc", "ss", "harder"];
     expect(await page()).toEqual({ total: 0, fixed: 0, later: 0, medals: ids.map((id) => ({ id, at: null })), fixes: [], fixes_total: 0 });
   });
 

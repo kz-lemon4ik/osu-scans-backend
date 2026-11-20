@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MEDALS, fixOf, fixScoresOf, lostOf, medalsOf, type Fix, type FixScore, type MedalId, type Row } from "../src/progress";
+import { MEDALS, fixOf, fixScoresOf, lostOf, medalsOf, mergedFix, type Fix, type FixScore, type MedalId, type Row } from "../src/progress";
 import type { SavedScan } from "../src/submissions";
 import { lostRow, scanOf } from "./helpers";
 
@@ -72,7 +72,40 @@ describe("a fix", () => {
       { pp: 310, ended_at: 1200, grade: "XH", accuracy: 100, mods: ["HD", "HR"], fc: true, lazer: false },
       { pp: 299.9, ended_at: 1050, grade: "X", accuracy: 100, mods: ["HD"], fc: true, lazer: false },
     ];
-    expect(fixOf(lost, scores)).toEqual({ pp: 299.96, ended_at: 1100, grade: "A", accuracy: 97, mods: ["HD"], fc: true, ss: true, harder: true, lazer: true });
+    expect(fixOf(lost, scores)).toEqual({
+      pp: 299.96,
+      ended_at: 1100,
+      grade: "A",
+      accuracy: 97,
+      mods: ["HD"],
+      fc: true,
+      ss: true,
+      harder: true,
+      lazer: true,
+      fc_at: 1200,
+      ss_at: 1200,
+      harder_at: 1200,
+    });
+  });
+
+  it("dates FC, SS and Harder by the score that earned them", () => {
+    const fix = fixOf({ lost_pp: 300, first_at: 1000, mods: ["HD"] }, [
+      { pp: 305, ended_at: 1100, grade: "A", accuracy: 97, mods: ["HD"], fc: false, lazer: false },
+      { pp: 301, ended_at: 1300, grade: "S", accuracy: 99, mods: ["HD", "HR"], fc: true, lazer: false },
+      { pp: 302, ended_at: 1200, grade: "X", accuracy: 100, mods: ["HD"], fc: true, lazer: true },
+    ]);
+    expect(fix).toMatchObject({ ended_at: 1100, fc: true, fc_at: 1200, ss: true, ss_at: 1200, harder: true, harder_at: 1300 });
+  });
+
+  it("keeps the first fix and adds only the flags a later score earns", () => {
+    const lost = { lost_pp: 300, first_at: 1000, mods: ["HD"] };
+    const first: FixScore = { pp: 305, ended_at: 1100, grade: "A", accuracy: 97, mods: ["HD"], fc: false, lazer: false };
+    const stored = fixOf(lost, [first]) as Fix;
+    const fresh = fixOf(lost, [first, { ...first, pp: 301, ended_at: 1300, fc: true }]);
+    expect(mergedFix(stored, 1100, fresh)).toEqual({ ...stored, fc: true, fc_at: 1300 });
+    expect(mergedFix(stored, 1100, null)).toEqual(stored);
+    const legacy = { pp: 305, ended_at: 1100, grade: "S", accuracy: 99, mods: ["HD"], fc: true, ss: false, harder: false, lazer: false } as Fix;
+    expect(mergedFix(legacy, 1100, fresh)).toEqual({ ...legacy, fc: true, fc_at: 1100, ss_at: null, harder_at: null });
   });
 
   it("does not call a fix harder when it also adds an easing mod", () => {
@@ -118,11 +151,11 @@ describe("medals", () => {
     expect(times(rows, new Map([["quarter", 10]])).quarter).toBe(10);
   });
 
-  it("returns all thirteen medals locked and without progress when there is nothing to fix", () => {
+  it("returns all fourteen medals locked and without progress when there is nothing to fix", () => {
     expect(medalsOf([], new Map())).toEqual(MEDALS.map((id) => ({ id, at: null })));
   });
 
-  it("earns all thirteen when every play is fixed and a fix has a full combo, an SS and harder mods", () => {
+  it("earns all fourteen when every play is fixed and a fix has a full combo, an SS and harder mods", () => {
     const rows = [row(1, 50, 1), row(2, 40, 2), row(3, 30, 3, { fc: true, ss: true, harder: true }), row(4, 20, 4), row(5, 10, 5)];
     expect(times(rows)).toEqual({
       first: 1,
@@ -132,6 +165,7 @@ describe("medals", () => {
       all: 5,
       ppQuarter: 1,
       ppHalf: 2,
+      ppThreeQuarters: 3,
       biggest: 1,
       five: 5,
       oldest: 1,
@@ -148,6 +182,22 @@ describe("medals", () => {
     expect(byId.five).toEqual({ id: "five", at: null, have: 1, need: 5 });
     expect(byId.biggest.at).toBeNull();
     expect(byId.oldest.at).toBe(10);
+  });
+
+  it("awards three quarters of the pp at 75 %", () => {
+    const rows = [row(1, 30, 10), row(2, 30, 20), row(3, 30, 30), row(4, 10)];
+    expect(times(rows).ppThreeQuarters).toBe(30);
+    const byId = Object.fromEntries(medalsOf(rows.slice(0, 2).concat(row(3, 30), row(4, 10)), new Map()).map((medal) => [medal.id, medal]));
+    expect(byId.ppThreeQuarters).toEqual({ id: "ppThreeQuarters", at: null, have: 60, need: 75, percent: true });
+  });
+
+  it("dates the FC, SS and Harder medals by the earliest score that has them", () => {
+    expect(times([row(1, 10, 10, { fc: true, fc_at: 50 }), row(2, 10, 20, { fc: true, fc_at: 20 })]).fc).toBe(20);
+  });
+
+  it("dates medals of fixes stored before the dates existed by the fix", () => {
+    expect(times([row(1, 10, 10, { fc: true }), row(2, 10, 20, { fc: true, fc_at: 15 })]).fc).toBe(10);
+    expect(times([row(1, 10, 30, { ss: true }), row(2, 10, 20, { ss: true, ss_at: 25 })]).ss).toBe(25);
   });
 
   it("leaves gone plays out of the totals", () => {

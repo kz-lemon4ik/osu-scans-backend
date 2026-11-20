@@ -1,6 +1,6 @@
 import type { Env } from "./env";
 import { gateOf } from "./gate";
-import { TOLERANCE, fixOf, fixScoresOf, lostOf, medalsOf, type Fix, type MedalId, type Row } from "./progress";
+import { TOLERANCE, fixOf, fixScoresOf, lostOf, medalsOf, mergedFix, type Fix, type MedalId, type Row } from "./progress";
 import { loadScan } from "./scans";
 import { json, type SavedScan } from "./submissions";
 
@@ -18,8 +18,9 @@ const WEEK_S = 7 * DAY_S;
 const LISTED = "SELECT osu_id FROM submissions WHERE visibility = 'public' AND status IN ('unverified', 'verified')";
 const DUE = "(state = 'pending' OR due = 1 OR (state = 'open' AND checked_at <= ?))";
 const FREE = "(leased_until IS NULL OR leased_until <= ?)";
-const QUEUED = "osu_id, beatmap_id, lost_pp, mods, first_at, in_scan, tries, checked_at";
-const QUEUE = `SELECT osu_id, beatmap_id, lost_pp, mods, first_at, in_scan, tries FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY osu_id, urgent ORDER BY checked_at IS NOT NULL, checked_at, beatmap_id) AS turn FROM (SELECT ${QUEUED}, 1 AS urgent FROM fix_list WHERE state = 'pending' AND ${FREE} UNION ALL SELECT ${QUEUED}, 1 FROM fix_list WHERE due = 1 AND state <> 'pending' AND ${FREE} UNION ALL SELECT ${QUEUED}, 0 FROM fix_list WHERE state = 'open' AND due = 0 AND checked_at <= ? AND ${FREE}) WHERE osu_id IN (${LISTED})) ORDER BY urgent DESC, turn, checked_at IS NOT NULL, checked_at, osu_id, beatmap_id LIMIT ?`;
+const UNFINISHED = "(state = 'open' OR (state = 'fixed' AND NOT (json_extract(fix, '$.fc') AND json_extract(fix, '$.ss') AND json_extract(fix, '$.harder'))))";
+const QUEUED = "osu_id, beatmap_id, lost_pp, mods, first_at, in_scan, tries, state, fixed_at, fix, checked_at";
+const QUEUE = `SELECT osu_id, beatmap_id, lost_pp, mods, first_at, in_scan, tries, state, fixed_at, fix FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY osu_id, urgent ORDER BY checked_at IS NOT NULL, checked_at, beatmap_id) AS turn FROM (SELECT ${QUEUED}, 1 AS urgent FROM fix_list WHERE state = 'pending' AND ${FREE} UNION ALL SELECT ${QUEUED}, 1 FROM fix_list WHERE due = 1 AND state <> 'pending' AND ${FREE} UNION ALL SELECT ${QUEUED}, 0 FROM fix_list WHERE state = 'open' AND due = 0 AND checked_at <= ? AND ${FREE}) WHERE osu_id IN (${LISTED})) ORDER BY urgent DESC, turn, checked_at IS NOT NULL, checked_at, osu_id, beatmap_id LIMIT ?`;
 
 const UPSERT =
   "INSERT INTO fix_list (osu_id, beatmap_id, lost_pp, kept_pp, played_at, mods, play, first_at, seen_at, later, in_scan, state, checked_at) SELECT ?, json_extract(value, '$.beatmap_id'), json_extract(value, '$.lost_pp'), json_extract(value, '$.kept_pp'), json_extract(value, '$.played_at'), json_extract(value, '$.mods'), json_extract(value, '$.play'), ?, ?, ?, 1, CASE WHEN json_extract(value, '$.above') THEN 'pending' ELSE 'open' END, CASE WHEN json_extract(value, '$.above') THEN NULL ELSE ? END FROM json_each(?) WHERE true ON CONFLICT(osu_id, beatmap_id) DO UPDATE SET lost_pp = excluded.lost_pp, kept_pp = excluded.kept_pp, played_at = excluded.played_at, mods = excluded.mods, play = excluded.play, seen_at = excluded.seen_at, in_scan = 1, later = CASE WHEN fix_list.state = 'gone' THEN 1 ELSE fix_list.later END, state = CASE WHEN fix_list.state = 'pending' OR excluded.state = 'pending' THEN 'pending' ELSE 'open' END WHERE fix_list.state <> 'fixed'";
@@ -93,6 +94,9 @@ interface Pending {
   first_at: number;
   in_scan: number;
   tries: number;
+  state: Row["state"];
+  fixed_at: number | null;
+  fix: string | null;
 }
 
 interface Stored {
@@ -139,14 +143,21 @@ async function settle(env: Env, row: Pending, scores: ReturnType<typeof fixScore
     const last = row.tries + 1 >= MAX_TRIES;
     await env.DB.prepare(
       last
-        ? `UPDATE fix_list SET state = 'open', due = 0, tries = 0, checked_at = ?, leased_until = NULL ${unfixed}`
-        : `UPDATE fix_list SET tries = tries + 1, checked_at = ?, leased_until = NULL ${unfixed}`,
+        ? `UPDATE fix_list SET state = CASE WHEN state = 'fixed' THEN 'fixed' ELSE 'open' END, due = 0, tries = 0, checked_at = ?, leased_until = NULL ${where}`
+        : `UPDATE fix_list SET tries = tries + 1, checked_at = ?, leased_until = NULL ${where}`,
     )
       .bind(nowS, row.osu_id, row.beatmap_id)
       .run();
     return;
   }
   const fix = fixOf({ lost_pp: row.lost_pp, first_at: row.first_at, mods: parsed<string[]>(row.mods) ?? [] }, scores);
+  const stored = parsed<Fix>(row.fix);
+  if (row.state === "fixed" && stored && row.fixed_at !== null) {
+    await env.DB.prepare(`UPDATE fix_list SET fix = ?, checked_at = ?, tries = 0, due = 0, leased_until = NULL ${where} AND state = 'fixed'`)
+      .bind(JSON.stringify(mergedFix(stored, row.fixed_at, fix)), nowS, row.osu_id, row.beatmap_id)
+      .run();
+    return;
+  }
   if (fix) {
     await env.DB.prepare(`UPDATE fix_list SET state = 'fixed', fixed_at = ?, fix = ?, checked_at = ?, tries = 0, due = 0, leased_until = NULL ${where}`)
       .bind(fix.ended_at, JSON.stringify(fix), nowS, row.osu_id, row.beatmap_id)
@@ -166,7 +177,7 @@ function playedMaps(body: string): number[] {
 
 async function recentPlays(env: Env, nowS: number, deadline: number): Promise<boolean> {
   const { results } = await env.DB.prepare(
-    `SELECT s.osu_id, p.recent_at FROM (SELECT DISTINCT osu_id FROM (${LISTED})) s LEFT JOIN fix_players p ON p.osu_id = s.osu_id WHERE (p.recent_at IS NULL OR p.recent_at <= ?) AND EXISTS (SELECT 1 FROM fix_list f WHERE f.osu_id = s.osu_id AND f.state = 'open') ORDER BY p.recent_at IS NOT NULL, p.recent_at, s.osu_id LIMIT ?`,
+    `SELECT s.osu_id, p.recent_at FROM (SELECT DISTINCT osu_id FROM (${LISTED})) s LEFT JOIN fix_players p ON p.osu_id = s.osu_id WHERE (p.recent_at IS NULL OR p.recent_at <= ?) AND EXISTS (SELECT 1 FROM fix_list WHERE fix_list.osu_id = s.osu_id AND ${UNFINISHED}) ORDER BY p.recent_at IS NOT NULL, p.recent_at, s.osu_id LIMIT ?`,
   )
     .bind(nowS - DAY_S, RECENT_PER_TICK)
     .all<{ osu_id: number; recent_at: number | null }>();
@@ -196,7 +207,7 @@ async function recentPlays(env: Env, nowS: number, deadline: number): Promise<bo
     }
     const maps = answer.status === 200 ? playedMaps(answer.body) : [];
     if (maps.length > 0) {
-      await env.DB.prepare("UPDATE fix_list SET due = 1 WHERE osu_id = ? AND state = 'open' AND beatmap_id IN (SELECT value FROM json_each(?))")
+      await env.DB.prepare(`UPDATE fix_list SET due = 1 WHERE osu_id = ? AND ${UNFINISHED} AND beatmap_id IN (SELECT value FROM json_each(?))`)
         .bind(player.osu_id, JSON.stringify(maps))
         .run();
     }

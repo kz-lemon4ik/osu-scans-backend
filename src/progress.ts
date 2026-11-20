@@ -7,11 +7,30 @@ const HARD = ["HR", "DT", "HD", "FL"];
 const CLASSIC = "CL";
 const EASY = ["EZ", "HT", "NF"];
 const SHARES = { quarter: 0.25, half: 0.5, threeQuarters: 0.75, all: 1 } as const;
-const PP_SHARES = { ppQuarter: 0.25, ppHalf: 0.5 } as const;
+const PP_SHARES = { ppQuarter: 0.25, ppHalf: 0.5, ppThreeQuarters: 0.75 } as const;
+const FLAGS = [
+  ["fc", "fc_at"],
+  ["ss", "ss_at"],
+  ["harder", "harder_at"],
+] as const;
 
-export type MedalId = "first" | "quarter" | "half" | "threeQuarters" | "all" | "ppQuarter" | "ppHalf" | "biggest" | "five" | "oldest" | "fc" | "ss" | "harder";
+export type MedalId =
+  | "first"
+  | "quarter"
+  | "half"
+  | "threeQuarters"
+  | "all"
+  | "ppQuarter"
+  | "ppHalf"
+  | "ppThreeQuarters"
+  | "biggest"
+  | "five"
+  | "oldest"
+  | "fc"
+  | "ss"
+  | "harder";
 
-export const MEDALS: MedalId[] = ["first", "quarter", "half", "threeQuarters", "all", "ppQuarter", "ppHalf", "biggest", "five", "oldest", "fc", "ss", "harder"];
+export const MEDALS: MedalId[] = ["first", "quarter", "half", "threeQuarters", "all", "ppQuarter", "ppHalf", "ppThreeQuarters", "biggest", "five", "oldest", "fc", "ss", "harder"];
 
 export interface Lost {
   beatmap_id: number;
@@ -42,7 +61,12 @@ export interface Fix {
   ss: boolean;
   harder: boolean;
   lazer: boolean;
+  fc_at?: number | null;
+  ss_at?: number | null;
+  harder_at?: number | null;
 }
+
+type Flag = (typeof FLAGS)[number];
 
 export interface Row {
   beatmap_id: number;
@@ -159,17 +183,42 @@ export function fixOf(row: { lost_pp: number; first_at: number; mods: string[] }
   if (!first) {
     return null;
   }
+  const at = (earned: (score: FixScore) => boolean) => qualifying.find(earned)?.ended_at ?? null;
+  const fc_at = at((score) => score.fc);
+  const ss_at = at((score) => score.grade === "X" || score.grade === "XH");
+  const harder_at = at((score) => harder(row.mods, score.mods));
   return {
     pp: first.pp,
     ended_at: first.ended_at,
     grade: first.grade,
     accuracy: first.accuracy,
     mods: first.mods,
-    fc: qualifying.some((score) => score.fc),
-    ss: qualifying.some((score) => score.grade === "X" || score.grade === "XH"),
-    harder: qualifying.some((score) => harder(row.mods, score.mods)),
+    fc: fc_at !== null,
+    ss: ss_at !== null,
+    harder: harder_at !== null,
     lazer: first.lazer,
+    fc_at,
+    ss_at,
+    harder_at,
   };
+}
+
+function dateOf(fix: Fix, [flag, key]: Flag, fixedAt: number): number | null {
+  return fix[key] ?? (fix[flag] ? fixedAt : null);
+}
+
+export function mergedFix(stored: Fix, fixedAt: number, fresh: Fix | null): Fix {
+  if (!fresh) {
+    return stored;
+  }
+  const merged = { ...stored };
+  for (const pair of FLAGS) {
+    const dates = [dateOf(stored, pair, fixedAt), dateOf(fresh, pair, fixedAt)].filter((date): date is number => date !== null);
+    const at = dates.length > 0 ? Math.min(...dates) : null;
+    merged[pair[0]] = at !== null;
+    merged[pair[1]] = at;
+  }
+  return merged;
 }
 
 const gapOf = (row: Row) => row.lost_pp - row.kept_pp;
@@ -213,8 +262,12 @@ function computed(rows: Row[]): Map<MedalId, Medal> {
   );
   const oldest = [...live].sort((a, b) => (a.played_at ?? Infinity) - (b.played_at ?? Infinity))[0];
   medals.set("oldest", { id: "oldest", at: fixedAt(oldest) });
-  for (const flag of ["fc", "ss", "harder"] as const) {
-    medals.set(flag, { id: flag, at: fixes.find((row) => row.fix?.[flag])?.fixed_at ?? null });
+  for (const pair of FLAGS) {
+    const dates = fixes.flatMap((row) => {
+      const date = row.fix && row.fixed_at !== null ? dateOf(row.fix, pair, row.fixed_at) : null;
+      return date === null ? [] : [date];
+    });
+    medals.set(pair[0], { id: pair[0], at: dates.length > 0 ? Math.min(...dates) : null });
   }
   return medals;
 }

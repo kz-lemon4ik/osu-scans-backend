@@ -28,6 +28,29 @@ const ACRONYMS: [number, string][] = [
   [16384, "PF"],
 ];
 const RANKED = ACRONYMS.reduce((bits, [bit]) => bits | bit, 0);
+const MATCHED = ["mods", "beatmap_md5", "score", "hits", "max_combo", "unix_time"];
+const REMEMBERED = 4;
+const recentScans = new Map<string, (Record<string, unknown> | null)[]>();
+
+async function lostRowsOf(env: Env, id: string): Promise<(Record<string, unknown> | null)[] | null> {
+  const known = recentScans.get(id);
+  if (known) {
+    return known;
+  }
+  const scan = await loadScan(env, id);
+  if (!scan) {
+    return null;
+  }
+  const rows = (Array.isArray(scan.lost) ? scan.lost : []).map((value) => {
+    const fields = fieldsOf(value);
+    return fields ? Object.fromEntries(MATCHED.filter((key) => key in fields).map((key) => [key, fields[key]])) : null;
+  });
+  recentScans.set(id, rows);
+  if (recentScans.size > REMEMBERED) {
+    recentScans.delete(recentScans.keys().next().value as string);
+  }
+  return rows;
+}
 
 const KEY_BYTES = 9;
 const LINK =
@@ -114,11 +137,11 @@ export async function attach(request: Request, env: Env, nowS: number, id: strin
   if (bytes === null) {
     return Response.json({ error: "too_big" }, { status: 413 });
   }
-  const scan = await loadScan(env, id);
-  if (!scan) {
+  const lost = await lostRowsOf(env, id);
+  if (!lost) {
     return Response.json({ error: "not_found" }, { status: 404 });
   }
-  const claimed = Array.isArray(scan.lost) ? fieldsOf(scan.lost[row]) : null;
+  const claimed = lost[row] ?? null;
   if (!claimed) {
     return Response.json({ error: "no_such_play" }, { status: 404 });
   }

@@ -35,7 +35,7 @@ export function budgetOf(env: Env): number {
 export async function usageOf(env: Env, nowS: number): Promise<Usage> {
   const month = monthOf(nowS);
   const row = await env.DB.prepare(
-    "SELECT (SELECT COALESCE(SUM(size), 0) FROM replays) + (SELECT COALESCE(SUM(size), 0) FROM submissions) AS bytes, (SELECT class_a FROM storage_usage WHERE month = ?) AS class_a, (SELECT alerted FROM storage_usage WHERE month = ?) AS alerted",
+    "SELECT (SELECT bytes FROM storage_total WHERE id = 1) AS bytes, (SELECT class_a FROM storage_usage WHERE month = ?) AS class_a, (SELECT alerted FROM storage_usage WHERE month = ?) AS alerted",
   )
     .bind(month, month)
     .first<{ bytes: number; class_a: number | null; alerted: string | null }>();

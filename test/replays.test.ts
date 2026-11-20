@@ -7,6 +7,7 @@ import { removeOwn } from "../src/submissions";
 import { sweep } from "../src/sweep";
 import { bearer, lostRow, scanOf } from "./helpers";
 import { replayBytes, replayParts } from "./osr-builder";
+import { keyOf } from "../src/scans";
 
 interface Sent {
   id: string;
@@ -131,6 +132,13 @@ describe("replays", () => {
     expect(await storedFiles()).toEqual([sha256]);
     expect(await storedBytes(sha256)).toEqual(file);
     expect(await env.DB.prepare("SELECT sha256, size FROM replays").all()).toMatchObject({ results: [{ sha256, size: file.length }] });
+  });
+
+  it("a second replay of a scan is checked without reading the scan file again", async () => {
+    const sent = await submitted();
+    expect((await put(sent, 0, file)).status).toBe(200);
+    await env.SUBMISSIONS.delete(keyOf(sent.id));
+    expect((await put(sent, 0, file)).status).toBe(200);
   });
 
   it("a file that is not a replay is refused", async () => {

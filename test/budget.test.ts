@@ -105,6 +105,28 @@ describe("the replay budget", () => {
     expect((await usageOf(env, nowS())).bytes).toBe(0);
   });
 
+  it("keeps the stored bytes as a running total that saves, uploads and deletes move", async () => {
+    const totals = async () =>
+      env.DB.prepare(
+        "SELECT (SELECT bytes FROM storage_total) AS total, (SELECT COALESCE(SUM(size), 0) FROM replays) + (SELECT COALESCE(SUM(size), 0) FROM submissions) AS summed",
+      ).first<{ total: number; summed: number }>();
+    const sent = await submitted();
+    const saved = await totals();
+    expect(saved?.total).toBeGreaterThan(0);
+    expect(saved?.total).toBe(saved?.summed);
+    await put(sent, file);
+    const uploaded = await totals();
+    expect(uploaded?.total).toBe((saved?.total ?? 0) + file.length);
+    await SELF.fetch(`https://api.test/api/v1/submissions/${sent.id}`, { method: "DELETE", headers: sent.headers });
+    expect(await totals()).toEqual({ total: 0, summed: 0 });
+  });
+
+  it("pauses uploads by the running total, not by adding up the tables", async () => {
+    const sent = await submitted();
+    await env.DB.prepare("UPDATE storage_total SET bytes = ?").bind(1e13).run();
+    expect((await put(sent, file)).status).toBe(503);
+  });
+
   it("the author hears at 10 GB, at every new dollar and at 80% of the budget, once each", async () => {
     const run = relay();
     await warned(run.env);

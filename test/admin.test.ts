@@ -143,6 +143,35 @@ describe("admin panel", () => {
     expect(log[0]).toMatchObject({ action: "notify", detail: "failed" });
   });
 
+  it("lists everyone who logged in, last seen first, with their scans and live logins", async () => {
+    const session = await cookie(ADMIN);
+    await saveAccount(env.DB, { id: 11, username: "Program", previous_usernames: [] }, nowS());
+    const app = await bearer(11);
+    await SELF.fetch("https://api.test/api/v1/submissions", {
+      method: "POST",
+      headers: app,
+      body: JSON.stringify({ app: "0.7.27", formula: "2026.1026.0", scan: scanOf(11) }),
+    });
+    await saveAccount(env.DB, { id: 12, username: "Gone", previous_usernames: [] }, nowS());
+    await env.DB.batch([
+      env.DB.prepare("UPDATE accounts SET seen_at = ? WHERE osu_id = 11").bind(nowS() - 100),
+      env.DB.prepare("UPDATE accounts SET created_at = ?, seen_at = ? WHERE osu_id = 12").bind(nowS() - 3 * 86_400, nowS() - 2 * 86_400),
+    ]);
+    const answer = await SELF.fetch("https://api.test/api/admin/accounts", { headers: { cookie: session } });
+    expect(answer.status).toBe(200);
+    const body = await answer.json<{ summary: Record<string, number>; total: number; rows: Record<string, unknown>[] }>();
+    expect(body.summary).toEqual({ accounts: 3, new_day: 2, seen_day: 2 });
+    expect(body.total).toBe(3);
+    expect(body.rows.map((row) => [row.username, row.scans, row.published, row.app, row.web])).toEqual([
+      ["Player9901", 0, 0, false, true],
+      ["Program", 1, 0, true, false],
+      ["Gone", 0, 0, false, false],
+    ]);
+    expect(body.rows[2]).toMatchObject({ osu_id: 12, created_at: nowS() - 3 * 86_400, seen_at: nowS() - 2 * 86_400 });
+    const stranger = await SELF.fetch("https://api.test/api/admin/accounts", { headers: { cookie: await cookie(5) } });
+    expect(stranger.status).toBe(404);
+  });
+
   it("sends no test notice without the site's origin or for another player", async () => {
     const relayed = relay();
     const url = new URL("https://api.test/api/admin/notify");

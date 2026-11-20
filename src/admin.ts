@@ -7,6 +7,7 @@ import { json } from "./submissions";
 const FLAGGED_WAITING =
   "SELECT COUNT(*) AS count FROM checks c JOIN submissions s ON s.id = c.submission_id WHERE c.verdict IN ('flagged', 'failed') AND s.visibility = 'public' AND s.status = 'unverified'";
 const PAGE = 50;
+const DAY_S = 86_400;
 const ID = "[A-Za-z0-9_-]{8,64}";
 const STATUSES = new Set(["unverified", "verified", "hidden", "rejected"]);
 const VIEWS: Record<string, string> = {
@@ -115,6 +116,25 @@ async function act(request: Request, env: Env, nowS: number, osuId: number, id: 
   return json({ id, removed: removed.results.length });
 }
 
+async function accounts(env: Env, url: URL, nowS: number): Promise<Response> {
+  const offset = Number(url.searchParams.get("offset") ?? "0");
+  const { results } = await env.DB.prepare(
+    "SELECT a.osu_id, a.username, a.created_at, a.seen_at, (SELECT COUNT(*) FROM submissions s WHERE s.osu_id = a.osu_id) AS scans, (SELECT COUNT(*) FROM submissions s WHERE s.osu_id = a.osu_id AND s.visibility = 'public') AS published, EXISTS (SELECT 1 FROM sessions t WHERE t.osu_id = a.osu_id AND t.kind = 'app' AND t.expires_at > ?) AS app, EXISTS (SELECT 1 FROM sessions t WHERE t.osu_id = a.osu_id AND t.kind = 'web' AND t.expires_at > ?) AS web, COUNT(*) OVER () AS total FROM accounts a ORDER BY a.seen_at DESC, a.osu_id LIMIT ? OFFSET ?",
+  )
+    .bind(nowS, nowS, PAGE, Number.isInteger(offset) && offset >= 0 ? offset : 0)
+    .all<Record<string, unknown> & { total: number; app: number; web: number }>();
+  const summary = await env.DB.prepare(
+    "SELECT COUNT(*) AS accounts, COALESCE(SUM(created_at >= ?), 0) AS new_day, COALESCE(SUM(seen_at >= ?), 0) AS seen_day FROM accounts",
+  )
+    .bind(nowS - DAY_S, nowS - DAY_S)
+    .first();
+  return json({
+    summary,
+    total: results[0]?.total ?? 0,
+    rows: results.map(({ total: _total, app, web, ...row }) => ({ ...row, app: app === 1, web: web === 1 })),
+  });
+}
+
 async function log(env: Env): Promise<Response> {
   const { results } = await env.DB.prepare(
     "SELECT l.at, l.osu_id, a.username, l.action, l.submission_id, l.detail FROM admin_log l LEFT JOIN accounts a ON a.osu_id = l.osu_id ORDER BY l.id DESC LIMIT 100",
@@ -151,6 +171,9 @@ export async function admin(request: Request, env: Env, nowS: number, path: stri
   }
   if (path === "log") {
     return log(env);
+  }
+  if (path === "accounts") {
+    return accounts(env, url, nowS);
   }
   const detail = path.match(new RegExp(`^scans/(${ID})$`));
   return detail ? one(env, detail[1]) : json({ error: "not_found" }, 404);

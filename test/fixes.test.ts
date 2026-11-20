@@ -94,11 +94,8 @@ describe("the fix list", () => {
     expect(await listOf(8)).toEqual([]);
   });
 
-  it("waits until a published scan passes its check before reading it", async () => {
-    const id = await publish(7, scanWith(7, [1, 2]), "unverified");
-    await trackProgress(env, nowS());
-    expect(await listOf(7)).toEqual([]);
-    await env.DB.prepare("UPDATE submissions SET status = 'verified' WHERE id = ?").bind(id).run();
+  it("tracks a published scan before its check passes", async () => {
+    await publish(7, scanWith(7, [1, 2]), "unverified");
     await trackProgress(env, nowS());
     expect(await listOf(7)).toHaveLength(2);
   });
@@ -144,14 +141,21 @@ interface Seed {
   checked_at?: number | null;
 }
 
+function listedScan(osuId: number) {
+  return env.DB.prepare(
+    "INSERT OR IGNORE INTO submissions (id, osu_id, created_at, made_at, visibility, status, published_at, lost_total, lost_ranked, app, formula, data_hash, size, progress_at) VALUES (?, ?, ?, ?, 'public', 'verified', ?, 0, 0, '0.7.27', '2026.1026.0', ?, 0, ?)",
+  ).bind(`listed-${osuId}`, osuId, MADE, MADE, MADE, `hash-${osuId}`, MADE);
+}
+
 async function seed(rows: Seed[]): Promise<void> {
-  await env.DB.batch(
-    rows.map((row) =>
+  await env.DB.batch([
+    ...[...new Set(rows.map((row) => row.osu_id))].map(listedScan),
+    ...rows.map((row) =>
       env.DB.prepare(
         "INSERT INTO fix_list (osu_id, beatmap_id, lost_pp, kept_pp, played_at, mods, play, first_at, seen_at, later, in_scan, state, checked_at) VALUES (?, ?, 201, 150, ?, '[\"HD\",\"DT\"]', '{}', ?, ?, 0, ?, 'pending', ?)",
       ).bind(row.osu_id, row.beatmap_id, row.beatmap_id, MADE, MADE, row.in_scan ?? 1, row.checked_at ?? null),
     ),
-  );
+  ]);
 }
 
 function onlineScore(overrides: Record<string, unknown>) {
@@ -360,6 +364,26 @@ describe("checks with osu!", () => {
       osu.restore();
     }
     expect(await stateOf(7, 1)).toMatchObject({ state: "fixed", fixed_at: 5 });
+  });
+
+  it("does not ask osu! about players without a listed public scan", async () => {
+    await seed([
+      { osu_id: 7, beatmap_id: 1 },
+      { osu_id: 8, beatmap_id: 2 },
+      { osu_id: 9, beatmap_id: 3 },
+    ]);
+    await env.DB.batch([
+      env.DB.prepare("UPDATE submissions SET visibility = 'private' WHERE osu_id = 8"),
+      env.DB.prepare("UPDATE submissions SET status = 'rejected' WHERE osu_id = 9"),
+    ]);
+    const osu = fakeOsu((url) => (url.pathname.endsWith("/all") ? Response.json({ scores: [] }) : undefined));
+    try {
+      await checkProgress(env, nowS());
+      expect(osu.apiCalls().map((call) => call.url.pathname)).toEqual(["/api/v2/beatmaps/1/scores/users/7/all"]);
+    } finally {
+      osu.restore();
+    }
+    expect(await stateOf(8, 2)).toMatchObject({ state: "pending", checked_at: null });
   });
 
   it("checks the longest-waiting rows first across players", async () => {

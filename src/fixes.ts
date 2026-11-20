@@ -11,6 +11,7 @@ const SCORES_VERSION = "20240529";
 const PAGE_SIZE = 20;
 const PAGE_LIMIT = 50;
 const DAY_S = 86400;
+const LISTED = "EXISTS (SELECT 1 FROM submissions s WHERE s.osu_id = fix_list.osu_id AND s.visibility = 'public' AND s.status IN ('unverified', 'verified'))";
 
 const UPSERT =
   "INSERT INTO fix_list (osu_id, beatmap_id, lost_pp, kept_pp, played_at, mods, play, first_at, seen_at, later, in_scan, state) SELECT ?, json_extract(value, '$.beatmap_id'), json_extract(value, '$.lost_pp'), json_extract(value, '$.kept_pp'), json_extract(value, '$.played_at'), json_extract(value, '$.mods'), json_extract(value, '$.play'), ?, ?, ?, 1, CASE WHEN json_extract(value, '$.above') THEN 'pending' ELSE 'open' END FROM json_each(?) WHERE true ON CONFLICT(osu_id, beatmap_id) DO UPDATE SET lost_pp = excluded.lost_pp, kept_pp = excluded.kept_pp, played_at = excluded.played_at, mods = excluded.mods, play = excluded.play, seen_at = excluded.seen_at, in_scan = 1, later = CASE WHEN fix_list.state = 'gone' THEN 1 ELSE fix_list.later END, state = CASE WHEN fix_list.state = 'pending' OR excluded.state = 'pending' THEN 'pending' ELSE 'open' END WHERE fix_list.state <> 'fixed'";
@@ -54,7 +55,7 @@ async function trackScan(env: Env, osuId: number, scan: SavedScan, createdAt: nu
 
 export async function trackProgress(env: Env, nowS: number): Promise<void> {
   const { results } = await env.DB.prepare(
-    "SELECT id, osu_id, created_at FROM submissions WHERE visibility = 'public' AND status = 'verified' AND progress_at IS NULL ORDER BY published_at, id LIMIT ?",
+    "SELECT id, osu_id, created_at FROM submissions WHERE visibility = 'public' AND status IN ('unverified', 'verified') AND progress_at IS NULL ORDER BY published_at, id LIMIT ?",
   )
     .bind(TRACKED_PER_TICK)
     .all<{ id: string; osu_id: number; created_at: number }>();
@@ -147,7 +148,7 @@ async function settle(env: Env, row: Pending, scores: ReturnType<typeof fixScore
 
 export async function checkProgress(env: Env, nowS: number): Promise<void> {
   const { results } = await env.DB.prepare(
-    "SELECT osu_id, beatmap_id, lost_pp, mods, first_at, in_scan, tries FROM (SELECT osu_id, beatmap_id, lost_pp, mods, first_at, in_scan, tries, checked_at, state, ROW_NUMBER() OVER (PARTITION BY osu_id, state ORDER BY checked_at IS NOT NULL, checked_at, beatmap_id) AS turn FROM fix_list WHERE state = 'pending' OR (state = 'open' AND (checked_at IS NULL OR checked_at <= ?))) ORDER BY state = 'pending' DESC, turn, checked_at IS NOT NULL, checked_at, osu_id, beatmap_id LIMIT ?",
+    `SELECT osu_id, beatmap_id, lost_pp, mods, first_at, in_scan, tries FROM (SELECT osu_id, beatmap_id, lost_pp, mods, first_at, in_scan, tries, checked_at, state, ROW_NUMBER() OVER (PARTITION BY osu_id, state ORDER BY checked_at IS NOT NULL, checked_at, beatmap_id) AS turn FROM fix_list WHERE (state = 'pending' OR (state = 'open' AND (checked_at IS NULL OR checked_at <= ?))) AND ${LISTED}) ORDER BY state = 'pending' DESC, turn, checked_at IS NOT NULL, checked_at, osu_id, beatmap_id LIMIT ?`,
   )
     .bind(nowS - DAY_S, CHECKED_PER_TICK)
     .all<Pending>();

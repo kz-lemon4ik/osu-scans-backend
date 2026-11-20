@@ -144,12 +144,21 @@ describe("hall of fame", () => {
       total_count: 3,
       verified: false,
       hall_rank: 1,
+      potential_rank: null,
     });
     const all = await (await SELF.fetch("https://api.test/api/submissions/Synthetic?limit=500")).json<{ lost_scores: unknown[] }>();
     expect(all.lost_scores).toHaveLength(3);
     const missing = await SELF.fetch("https://api.test/api/submissions/Nobody");
     expect(missing.status).toBe(404);
     expect(await missing.json()).toEqual({ error: "not_found" });
+  });
+
+  it("carries the potential rank osu!daily gave for the shown scan", async () => {
+    await account(7, "Synthetic");
+    const id = await scanFor(7, scanOf(7));
+    await env.DB.prepare("UPDATE submissions SET potential_rank = 17120 WHERE id = ?").bind(id).run();
+    const body = await (await SELF.fetch("https://api.test/api/submissions/Synthetic")).json<{ potential_rank: number | null }>();
+    expect(body.potential_rank).toBe(17120);
   });
 
   it("adds the Potential Top only when asked, capped and with grades and mods it can show", async () => {

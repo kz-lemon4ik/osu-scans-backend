@@ -679,6 +679,50 @@ describe("the progress page", () => {
   });
 });
 
+describe("the potential rank", () => {
+  const keyed = () => ({ ...env, OSUDAILY_KEY: "test-key" }) as Env;
+
+  it("stores the rank osu!daily gives for the potential pp when a scan is tracked", async () => {
+    const id = await publish(7, scanWith(7, [1]));
+    const asked: URL[] = [];
+    const osu = fakeOsu((url) => {
+      if (url.hostname !== "osudaily.net") {
+        return undefined;
+      }
+      asked.push(url);
+      return Response.json({ rank: 17120, pp: 1100 });
+    });
+    try {
+      await trackProgress(keyed(), nowS());
+    } finally {
+      osu.restore();
+    }
+    expect(asked.map((url) => url.searchParams.get("v"))).toEqual(["1100.00"]);
+    const row = await env.DB.prepare("SELECT potential_rank FROM submissions WHERE id = ?").bind(id).first<{ potential_rank: number | null }>();
+    expect(row?.potential_rank).toBe(17120);
+  });
+
+  it("asks osu!daily at most once a second", async () => {
+    await publish(7, scanWith(7, [1]));
+    await publish(8, scanWith(8, [1]));
+    const at: number[] = [];
+    const osu = fakeOsu((url) => {
+      if (url.hostname !== "osudaily.net") {
+        return undefined;
+      }
+      at.push(Date.now());
+      return Response.json({ rank: 5 });
+    });
+    try {
+      await trackProgress(keyed(), nowS());
+    } finally {
+      osu.restore();
+    }
+    expect(at).toHaveLength(2);
+    expect(at[1] - at[0]).toBeGreaterThanOrEqual(1000);
+  });
+});
+
 describe("timing and medals of scans", () => {
   it("times a scan by the server clock, so a scan dated years back cannot turn old scores into fixes", async () => {
     await publish(7, scanWith(7, [1], 1_212_300_000, { online: [[1, 250]] }));

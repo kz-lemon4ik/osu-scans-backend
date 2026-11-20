@@ -19,4 +19,5 @@ export interface Env {
   ADMIN_IDS?: string;
   OSU_REDIRECT_URI: string;
   REPLAYS_ORIGIN?: string;
+  OSUDAILY_KEY?: string;
 }

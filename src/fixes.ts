@@ -1,5 +1,6 @@
 import type { Env } from "./env";
 import { gateOf } from "./gate";
+import { ranker } from "./osudaily";
 import { TOLERANCE, fixOf, fixScoresOf, lostOf, medalsOf, mergedFix, type Fix, type MedalId, type Row } from "./progress";
 import { loadScan } from "./scans";
 import { json, type SavedScan } from "./submissions";
@@ -64,16 +65,18 @@ async function trackScan(env: Env, osuId: number, scan: SavedScan, createdAt: nu
 
 export async function trackProgress(env: Env, nowS: number): Promise<void> {
   const { results } = await env.DB.prepare(
-    "SELECT id, osu_id, created_at FROM submissions INDEXED BY submissions_untracked WHERE visibility = 'public' AND status IN ('unverified', 'verified') AND progress_at IS NULL ORDER BY published_at, id LIMIT ?",
+    "SELECT id, osu_id, created_at, potential_pp FROM submissions INDEXED BY submissions_untracked WHERE visibility = 'public' AND status IN ('unverified', 'verified') AND progress_at IS NULL ORDER BY published_at, id LIMIT ?",
   )
     .bind(TRACKED_PER_TICK)
-    .all<{ id: string; osu_id: number; created_at: number }>();
-  for (const { id, osu_id, created_at } of results) {
+    .all<{ id: string; osu_id: number; created_at: number; potential_pp: number | null }>();
+  const rankFor = ranker(env);
+  for (const { id, osu_id, created_at, potential_pp } of results) {
     let statements: D1PreparedStatement[];
     try {
       const scan = await loadScan(env, id);
       statements = scan ? await trackScan(env, osu_id, scan, created_at) : [];
-      await env.DB.batch([...statements, env.DB.prepare("UPDATE submissions SET progress_at = ? WHERE id = ?").bind(nowS, id)]);
+      const rank = scan ? await rankFor(potential_pp) : null;
+      await env.DB.batch([...statements, env.DB.prepare("UPDATE submissions SET progress_at = ?, potential_rank = ? WHERE id = ?").bind(nowS, rank, id)]);
     } catch {
       await env.DB.prepare("UPDATE submissions SET progress_tries = progress_tries + 1, progress_at = CASE WHEN progress_tries + 1 >= ? THEN ? END WHERE id = ?")
         .bind(MAX_TRIES, nowS, id)

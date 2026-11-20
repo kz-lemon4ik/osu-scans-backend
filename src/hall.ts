@@ -26,6 +26,7 @@ interface Row {
   global_rank: number | null;
   lost_total: number;
   lost_ranked: number;
+  potential_rank: number | null;
 }
 
 interface Page {
@@ -184,6 +185,7 @@ function detail(row: Row, scan: SavedScan, page: Page, files: Map<number, string
     total_count: shownRows.length,
     verified: row.status === "verified",
     hall_rank: place,
+    potential_rank: row.potential_rank,
   };
   if (page.potential) {
     const top = Array.isArray(potential.rows) ? potential.rows.slice(0, TOP_ROWS) : [];
@@ -195,7 +197,7 @@ function detail(row: Row, scan: SavedScan, page: Page, files: Map<number, string
   return body;
 }
 
-const ROW = "SELECT s.id, s.osu_id, a.username, s.made_at, s.visibility, s.status, s.current_pp, s.potential_pp, s.lost_pp, s.global_rank, s.lost_total, s.lost_ranked FROM submissions s JOIN accounts a ON a.osu_id = s.osu_id";
+const ROW = "SELECT s.id, s.osu_id, a.username, s.made_at, s.visibility, s.status, s.current_pp, s.potential_pp, s.lost_pp, s.global_rank, s.lost_total, s.lost_ranked, s.potential_rank FROM submissions s JOIN accounts a ON a.osu_id = s.osu_id";
 
 async function accountOfIdentifier(db: D1Database, identifier: string): Promise<number | null> {
   const byName = await db.prepare("SELECT osu_id FROM accounts WHERE username = ? COLLATE NOCASE").bind(identifier).first<{ osu_id: number }>();

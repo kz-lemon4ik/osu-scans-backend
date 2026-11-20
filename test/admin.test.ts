@@ -1,7 +1,8 @@
 import { SELF, env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
+import { admin } from "../src/admin";
 import { createSession, saveAccount } from "../src/auth";
-import { bearer, scanOf } from "./helpers";
+import { bearer, relay, scanOf } from "./helpers";
 
 const ADMIN = 9901;
 const SITE = "https://site.test";
@@ -119,5 +120,36 @@ describe("admin panel", () => {
       ["status", "hidden -> unverified"],
       ["status", "unverified -> hidden"],
     ]);
+  });
+
+  it("sends a test notice to Telegram for an admin and keeps it in the log", async () => {
+    const session = await cookie(ADMIN);
+    const relayed = relay();
+    const url = new URL("https://api.test/api/admin/notify");
+    const answer = await admin(new Request(url, { method: "POST", headers: { cookie: session, origin: SITE } }), relayed.env, nowS(), "notify", url);
+    expect(await answer.json()).toEqual({ sent: true });
+    expect(relayed.texts).toEqual([expect.stringContaining("тестовая тревога")]);
+    const log = await (await SELF.fetch("https://api.test/api/admin/log", { headers: { cookie: session } })).json<{ action: string; detail: string }[]>();
+    expect(log[0]).toMatchObject({ action: "notify", detail: "sent" });
+  });
+
+  it("says when the test notice did not reach Telegram", async () => {
+    const session = await cookie(ADMIN);
+    const relayed = relay(false);
+    const url = new URL("https://api.test/api/admin/notify");
+    const answer = await admin(new Request(url, { method: "POST", headers: { cookie: session, origin: SITE } }), relayed.env, nowS(), "notify", url);
+    expect(await answer.json()).toEqual({ sent: false });
+    const log = await (await SELF.fetch("https://api.test/api/admin/log", { headers: { cookie: session } })).json<{ action: string; detail: string }[]>();
+    expect(log[0]).toMatchObject({ action: "notify", detail: "failed" });
+  });
+
+  it("sends no test notice without the site's origin or for another player", async () => {
+    const relayed = relay();
+    const url = new URL("https://api.test/api/admin/notify");
+    const foreign = await admin(new Request(url, { method: "POST", headers: { cookie: await cookie(ADMIN) } }), relayed.env, nowS(), "notify", url);
+    expect(foreign.status).toBe(403);
+    const player = await admin(new Request(url, { method: "POST", headers: { cookie: await cookie(1234), origin: SITE } }), relayed.env, nowS(), "notify", url);
+    expect(player.status).toBe(404);
+    expect(relayed.texts).toEqual([]);
   });
 });

@@ -1,5 +1,6 @@
 import { settings, webSessionOf } from "./auth";
 import type { Env } from "./env";
+import { notify } from "./notify";
 import { forgetUnused } from "./replays";
 import { json } from "./submissions";
 
@@ -129,6 +130,11 @@ export async function admin(request: Request, env: Env, nowS: number, path: stri
   if (request.method === "POST") {
     if (request.headers.get("origin") !== settings(env).site) {
       return json({ error: "forbidden" }, 403);
+    }
+    if (path === "notify") {
+      const sent = await notify(env, "Lost Scores: тестовая тревога из админки. Раз ты это читаешь, тревоги с сервера доходят.");
+      await note(env, nowS, osuId, "notify", null, sent ? "sent" : "failed").run();
+      return json({ sent });
     }
     const action = path.match(new RegExp(`^scans/(${ID})/(status|recheck|replays)$`));
     return action ? act(request, env, nowS, osuId, action[1], action[2]) : json({ error: "not_found" }, 404);

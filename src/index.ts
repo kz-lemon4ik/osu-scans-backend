@@ -116,10 +116,14 @@ function loginRequired(): Response {
   return json({ error: "login_required" }, 401);
 }
 
-async function runAll(jobs: Promise<unknown>[]): Promise<void> {
-  const failed = (await Promise.allSettled(jobs)).filter((result): result is PromiseRejectedResult => result.status === "rejected");
+async function runAll(...stages: (() => Promise<unknown>)[][]): Promise<void> {
+  const failed: unknown[] = [];
+  for (const stage of stages) {
+    const results = await Promise.allSettled(stage.map((job) => job()));
+    failed.push(...results.flatMap((result) => (result.status === "rejected" ? [result.reason] : [])));
+  }
   if (failed.length > 0) {
-    throw new AggregateError(failed.map((result) => result.reason), "scheduled jobs failed");
+    throw new AggregateError(failed, "scheduled jobs failed");
   }
 }
 
@@ -262,11 +266,9 @@ export default {
   async scheduled(controller, env, ctx): Promise<void> {
     const nowS = Math.floor(Date.now() / 1000);
     ctx.waitUntil(
-      runAll(
-        controller.cron === DAILY
-          ? [sweep(env, nowS), reportStalled(env, nowS), checkFormula(env, nowS)]
-          : [runChecks(env, nowS), fillPlays(env, nowS), trackProgress(env, nowS).then(() => checkProgress(env, nowS))],
-      ),
+      controller.cron === DAILY
+        ? runAll([() => sweep(env, nowS), () => reportStalled(env, nowS), () => checkFormula(env, nowS)])
+        : runAll([() => runChecks(env, nowS), () => fillPlays(env, nowS)], [() => trackProgress(env, nowS).then(() => checkProgress(env, nowS))]),
     );
   },
 } satisfies ExportedHandler<Env>;

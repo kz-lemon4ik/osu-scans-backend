@@ -47,7 +47,7 @@ export function playsOf(scan: SavedScan): Play[] {
 }
 
 export async function fillPlays(env: Env, nowS: number): Promise<void> {
-  const { results } = await env.DB.prepare("SELECT id, osu_id FROM submissions WHERE visibility = 'public' AND plays_at IS NULL ORDER BY published_at, id LIMIT ?")
+  const { results } = await env.DB.prepare("SELECT id, osu_id FROM submissions INDEXED BY submissions_unfilled WHERE visibility = 'public' AND plays_at IS NULL ORDER BY published_at, id LIMIT ?")
     .bind(FILLS_PER_TICK)
     .all<{ id: string; osu_id: number }>();
   for (const { id, osu_id } of results) {

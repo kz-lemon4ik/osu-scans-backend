@@ -1,7 +1,9 @@
-import { SELF, createExecutionContext, createScheduledController, env, waitOnExecutionContext } from "cloudflare:test";
+import { SELF, createExecutionContext, createScheduledController, env, runInDurableObject, waitOnExecutionContext } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { saveAccount } from "../src/auth";
+import type { Env } from "../src/env";
 import { checkProgress, trackProgress } from "../src/fixes";
+import { gateOf } from "../src/gate";
 import worker from "../src/index";
 import { bearer, fakeOsu, lostRow, publish, scanOf } from "./helpers";
 
@@ -187,6 +189,34 @@ function scoresAt(osuId: number, answer: (map: number) => Response | Promise<Res
   });
 }
 
+function answered(url: URL): Response | undefined {
+  if (url.pathname.endsWith("/scores/recent")) {
+    return Response.json([]);
+  }
+  return url.pathname.endsWith("/all") ? Response.json({ scores: [] }) : undefined;
+}
+
+function recentScore(beatmapId: number) {
+  return { id: 4_100_000_000 + beatmapId, user_id: 7, beatmap_id: beatmapId, pp: 120, ended_at: "2026-11-25T12:00:00Z", beatmap: { id: beatmapId } };
+}
+
+function mapCalls(osu: ReturnType<typeof fakeOsu>): string[] {
+  return osu
+    .apiCalls()
+    .map((call) => call.url.pathname)
+    .filter((path) => path.endsWith("/all"));
+}
+
+function recentCalls(osu: ReturnType<typeof fakeOsu>) {
+  return osu.apiCalls().filter((call) => call.url.pathname.endsWith("/scores/recent"));
+}
+
+async function forgetAnswers(): Promise<void> {
+  await runInDurableObject(gateOf(env), async (_gate, state) => {
+    state.storage.sql.exec("DELETE FROM cache");
+  });
+}
+
 async function stateOf(osuId: number, beatmapId: number) {
   return env.DB.prepare("SELECT state, tries, checked_at, fixed_at, fix FROM fix_list WHERE osu_id = ? AND beatmap_id = ?")
     .bind(osuId, beatmapId)
@@ -329,27 +359,134 @@ describe("checks with osu!", () => {
     }
   });
 
-  it("rechecks open maps that were not checked for a day, after the urgent ones", async () => {
+  it("rechecks open maps after a week, not a day, after the urgent ones", async () => {
     await seed([
       { osu_id: 7, beatmap_id: 1 },
-      { osu_id: 8, beatmap_id: 2, checked_at: nowS() - 2 * 86400 },
-      { osu_id: 9, beatmap_id: 3, checked_at: nowS() - 3600 },
-      { osu_id: 10, beatmap_id: 4 },
+      { osu_id: 8, beatmap_id: 2, checked_at: nowS() - 8 * 86400 },
+      { osu_id: 9, beatmap_id: 3, checked_at: nowS() - 2 * 86400 },
     ]);
-    await env.DB.prepare("UPDATE fix_list SET state = 'open' WHERE beatmap_id IN (2, 3, 4)").run();
-    const osu = fakeOsu((url) => (url.pathname.endsWith("/all") ? Response.json({ scores: [] }) : undefined));
+    await env.DB.prepare("UPDATE fix_list SET state = 'open' WHERE beatmap_id IN (2, 3)").run();
+    const osu = fakeOsu(answered);
     try {
       await checkProgress(env, nowS());
-      expect(osu.apiCalls().map((call) => call.url.pathname)).toEqual([
-        "/api/v2/beatmaps/1/scores/users/7/all",
-        "/api/v2/beatmaps/4/scores/users/10/all",
-        "/api/v2/beatmaps/2/scores/users/8/all",
-      ]);
+      expect(mapCalls(osu)).toEqual(["/api/v2/beatmaps/1/scores/users/7/all", "/api/v2/beatmaps/2/scores/users/8/all"]);
     } finally {
       osu.restore();
     }
     expect(await stateOf(8, 2)).toMatchObject({ state: "open" });
     expect((await stateOf(8, 2))?.checked_at).toBeGreaterThan(nowS() - 60);
+    expect((await stateOf(9, 3))?.checked_at).toBeLessThan(nowS() - 86400);
+  });
+
+  it("counts a new open map as checked at its scan, so only recent plays or a week bring a check", async () => {
+    await publish(7, scanWith(7, [1, 2]));
+    await trackProgress(env, nowS());
+    const osu = fakeOsu(answered);
+    try {
+      await checkProgress(env, nowS());
+      expect(mapCalls(osu)).toEqual([]);
+      expect(recentCalls(osu)).toHaveLength(1);
+    } finally {
+      osu.restore();
+    }
+  });
+
+  it("asks for a listed player's recent plays once a day", async () => {
+    await seed([{ osu_id: 7, beatmap_id: 1, checked_at: nowS() - 3600 }]);
+    await env.DB.prepare("UPDATE fix_list SET state = 'open'").run();
+    const osu = fakeOsu(answered);
+    try {
+      await checkProgress(env, nowS());
+      await checkProgress(env, nowS() + 3600);
+      expect(recentCalls(osu)).toHaveLength(1);
+      expect(Object.fromEntries(recentCalls(osu)[0].url.searchParams)).toEqual({ mode: "osu", limit: "100", include_fails: "0" });
+      expect(recentCalls(osu)[0].version).toBe("20240529");
+      await forgetAnswers();
+      await checkProgress(env, nowS() + 25 * 3600);
+      expect(recentCalls(osu)).toHaveLength(2);
+    } finally {
+      osu.restore();
+    }
+  });
+
+  it("checks a list map the player played recently and no other", async () => {
+    await seed([
+      { osu_id: 7, beatmap_id: 2, checked_at: nowS() - 3600 },
+      { osu_id: 7, beatmap_id: 3, checked_at: nowS() - 3600 },
+    ]);
+    await env.DB.prepare("UPDATE fix_list SET state = 'open'").run();
+    const osu = fakeOsu((url) =>
+      url.pathname === "/api/v2/users/7/scores/recent"
+        ? Response.json([recentScore(2), recentScore(99), { ...recentScore(2), id: 5 }])
+        : answered(url),
+    );
+    try {
+      await checkProgress(env, nowS());
+      expect(mapCalls(osu)).toEqual(["/api/v2/beatmaps/2/scores/users/7/all"]);
+    } finally {
+      osu.restore();
+    }
+    expect(await stateOf(7, 2)).toMatchObject({ state: "open" });
+    expect((await env.DB.prepare("SELECT SUM(due) AS due FROM fix_list WHERE osu_id = 7").first<{ due: number }>())?.due).toBe(0);
+  });
+
+  it("keeps checking while the lane has room and stops when it is busy", async () => {
+    await seed(Array.from({ length: 50 }, (_, index) => ({ osu_id: 7, beatmap_id: index + 1 })));
+    const osu = fakeOsu(answered);
+    let asked = 0;
+    try {
+      await checkProgress(env, nowS());
+      asked = mapCalls(osu).length;
+    } finally {
+      osu.restore();
+    }
+    expect(asked).toBeGreaterThan(5);
+    expect(asked).toBeLessThan(50);
+    const rows = (await env.DB.prepare("SELECT state, tries, checked_at, leased_until FROM fix_list WHERE osu_id = 7").all()).results;
+    expect(rows.filter((row) => row.checked_at !== null)).toHaveLength(asked);
+    expect(rows.filter((row) => row.checked_at === null)).toEqual(Array(50 - asked).fill({ state: "pending", tries: 0, checked_at: null, leased_until: null }));
+  });
+
+  it("leases a map before asking osu!, so overlapping ticks ask about it once", async () => {
+    await seed([
+      { osu_id: 7, beatmap_id: 1 },
+      { osu_id: 8, beatmap_id: 2 },
+    ]);
+    const osu = fakeOsu((url) =>
+      url.pathname.endsWith("/all") ? new Promise<Response>((resolve) => setTimeout(() => resolve(Response.json({ scores: [] })), 20)) : undefined,
+    );
+    try {
+      await Promise.all([checkProgress(env, nowS()), checkProgress(env, nowS())]);
+      expect(mapCalls(osu).sort()).toEqual(["/api/v2/beatmaps/1/scores/users/7/all", "/api/v2/beatmaps/2/scores/users/8/all"]);
+    } finally {
+      osu.restore();
+    }
+    expect(await stateOf(7, 1)).toMatchObject({ state: "open" });
+    expect(await stateOf(8, 2)).toMatchObject({ state: "open" });
+  });
+
+  it("runs scan checks before progress in the minute tick", async () => {
+    await seed([{ osu_id: 8, beatmap_id: 1 }]);
+    await publish(7, scanWith(7, [5]), "unverified");
+    const checker = {
+      fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+        const body = await new Request(input, init).json<Record<string, unknown>>();
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        return Response.json(body.facts ? { verdict: "passed", notes: [] } : { need: { user: true, beatmap_ids: [] } });
+      },
+    } as unknown as Fetcher;
+    const osu = fakeOsu((url) => (url.pathname === "/api/v2/users/7/osu" ? Response.json({ id: 7, username: "Player7", statistics: { pp: 1000, global_rank: 500, hit_accuracy: 98 } }) : answered(url)));
+    try {
+      const ctx = createExecutionContext();
+      await worker.scheduled(createScheduledController({ cron: "* * * * *" }), { ...env, CHECKER: checker } as Env, ctx);
+      await waitOnExecutionContext(ctx);
+      const paths = osu.apiCalls().map((call) => call.url.pathname);
+      const progress = paths.findIndex((path) => path.endsWith("/all") || path.endsWith("/scores/recent"));
+      expect(paths.indexOf("/api/v2/users/7/osu")).toBeGreaterThanOrEqual(0);
+      expect(progress).toBeGreaterThan(paths.indexOf("/api/v2/users/7/osu"));
+    } finally {
+      osu.restore();
+    }
   });
 
   it("does not undo a fix another tick recorded while osu! was answering", async () => {

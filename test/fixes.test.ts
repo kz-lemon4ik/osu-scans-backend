@@ -1,4 +1,4 @@
-import { SELF, createExecutionContext, createScheduledController, env, runInDurableObject, waitOnExecutionContext } from "cloudflare:test";
+import { SELF, applyD1Migrations, createExecutionContext, createScheduledController, env, reset, runInDurableObject, waitOnExecutionContext } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { saveAccount } from "../src/auth";
 import type { Env } from "../src/env";
@@ -150,6 +150,37 @@ describe("the fix list", () => {
     );
     const marked = await env.DB.prepare("SELECT progress_at FROM submissions WHERE id = ?").bind(older).first<{ progress_at: number | null }>();
     expect(marked?.progress_at).not.toBeNull();
+  });
+});
+
+describe("the progress migrations", () => {
+  const before = (name: string) => env.TEST_MIGRATIONS.filter((migration) => migration.name < name);
+  const scanRow = (id: string, osuId: number, made: number, status: string, progressAt: number | null) =>
+    env.DB.prepare(
+      "INSERT INTO submissions (id, osu_id, created_at, made_at, visibility, status, published_at, lost_total, lost_ranked, app, formula, data_hash, size, progress_at) VALUES (?, ?, ?, ?, 'public', ?, ?, 0, 0, '0.7.27', '2026.1026.0', ?, 0, ?)",
+    ).bind(id, osuId, made, made, status, made, `hash-${id}`, progressAt);
+  const progressOf = (id: string) => env.DB.prepare("SELECT progress_at, potential_rank FROM submissions WHERE id = ?").bind(id).first();
+
+  it("leave tracked scans alone until the new worker runs, then re-track each latest listed scan that has no rank", async () => {
+    await reset();
+    await applyD1Migrations(env.DB, before("0020"));
+    await env.DB.batch([scanRow("older", 7, MADE, "unverified", null), scanRow("latest", 7, MADE + 100, "verified", MADE + 200), scanRow("other", 8, MADE, "verified", MADE + 200)]);
+    await applyD1Migrations(env.DB, before("0025"));
+    expect(await progressOf("latest")).toEqual({ progress_at: MADE + 200, potential_rank: null });
+    expect(await progressOf("other")).toEqual({ progress_at: MADE + 200, potential_rank: null });
+    await env.DB.batch([
+      scanRow("ranked", 9, MADE, "verified", MADE + 300),
+      env.DB.prepare("UPDATE submissions SET potential_rank = 4321 WHERE id = 'ranked'"),
+      env.DB.prepare(
+        "INSERT INTO fix_list (osu_id, beatmap_id, lost_pp, kept_pp, played_at, mods, play, first_at, seen_at, later, in_scan, state, checked_at) VALUES (8, 1, 201, 150, 1, '[]', '{}', ?, ?, 0, 1, 'open', NULL)",
+      ).bind(MADE, MADE),
+    ]);
+    await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
+    expect(await progressOf("latest")).toEqual({ progress_at: null, potential_rank: null });
+    expect(await progressOf("other")).toEqual({ progress_at: null, potential_rank: null });
+    expect(await progressOf("older")).toEqual({ progress_at: null, potential_rank: null });
+    expect(await progressOf("ranked")).toEqual({ progress_at: MADE + 300, potential_rank: 4321 });
+    expect(await env.DB.prepare("SELECT checked_at FROM fix_list WHERE osu_id = 8 AND beatmap_id = 1").first()).toEqual({ checked_at: MADE });
   });
 });
 

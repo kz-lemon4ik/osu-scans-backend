@@ -1,0 +1,2 @@
+UPDATE fix_list SET checked_at = first_at WHERE state = 'open' AND checked_at IS NULL;
+UPDATE submissions SET progress_at = NULL, progress_tries = 0 WHERE potential_rank IS NULL AND id IN (SELECT (SELECT u.id FROM submissions u WHERE u.osu_id = t.osu_id AND u.visibility = 'public' AND u.status IN ('unverified', 'verified') ORDER BY u.created_at DESC, u.id DESC LIMIT 1) FROM (SELECT DISTINCT osu_id FROM submissions WHERE visibility = 'public' AND status IN ('unverified', 'verified')) t);

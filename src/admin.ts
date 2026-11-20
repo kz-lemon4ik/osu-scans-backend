@@ -3,6 +3,8 @@ import type { Env } from "./env";
 import { forgetUnused } from "./replays";
 import { json } from "./submissions";
 
+const FLAGGED_WAITING =
+  "SELECT COUNT(*) AS count FROM checks c JOIN submissions s ON s.id = c.submission_id WHERE c.verdict IN ('flagged', 'failed') AND s.visibility = 'public' AND s.status = 'unverified'";
 const PAGE = 50;
 const ID = "[A-Za-z0-9_-]{8,64}";
 const STATUSES = new Set(["unverified", "verified", "hidden", "rejected"]);
@@ -41,19 +43,19 @@ async function list(env: Env, url: URL): Promise<Response> {
   const view = VIEWS[url.searchParams.get("view") ?? "all"] ?? VIEWS.all;
   const offset = Number(url.searchParams.get("offset") ?? "0");
   const { results } = await env.DB.prepare(
-    `SELECT s.id, s.osu_id, a.username, s.created_at, s.made_at, s.published_at, s.visibility, s.status, s.lost_pp, s.global_rank, c.verdict, c.attempts, c.checked_at, COALESCE(json_array_length(c.notes), 0) AS notes, (SELECT COUNT(*) FROM scan_flags f WHERE f.osu_id = s.osu_id) AS flags, (SELECT COUNT(*) FROM submission_replays r WHERE r.submission_id = s.id) AS replays, COUNT(*) OVER () AS total FROM submissions s JOIN accounts a ON a.osu_id = s.osu_id LEFT JOIN checks c ON c.submission_id = s.id WHERE (s.visibility = 'public' OR s.status IN ('hidden', 'rejected')) AND (${view}) ORDER BY COALESCE(s.published_at, s.created_at) DESC, s.id LIMIT ? OFFSET ?`,
+    `SELECT s.id, s.osu_id, a.username, s.created_at, s.made_at, s.published_at, s.visibility, s.status, s.lost_pp, s.global_rank, c.verdict, c.attempts, c.checked_at, COALESCE(json_array_length(c.notes), 0) AS notes, (SELECT COUNT(*) FROM submission_replays r WHERE r.submission_id = s.id) AS replays, COUNT(*) OVER () AS total FROM submissions s JOIN accounts a ON a.osu_id = s.osu_id LEFT JOIN checks c ON c.submission_id = s.id WHERE (s.visibility = 'public' OR s.status IN ('hidden', 'rejected')) AND (${view}) ORDER BY COALESCE(s.published_at, s.created_at) DESC, s.id LIMIT ? OFFSET ?`,
   )
     .bind(PAGE, Number.isInteger(offset) && offset >= 0 ? offset : 0)
     .all<Record<string, unknown> & { total: number }>();
   const summary = await env.DB.prepare(
-    "SELECT (SELECT COUNT(*) FROM submissions WHERE visibility = 'public') AS published, (SELECT COUNT(*) FROM checks c JOIN submissions s ON s.id = c.submission_id WHERE c.verdict IS NULL AND s.visibility = 'public' AND s.status = 'unverified') AS waiting, (SELECT COUNT(*) FROM checks WHERE verdict IN ('flagged', 'failed')) AS flagged, (SELECT COUNT(*) FROM submissions WHERE status IN ('hidden', 'rejected')) AS hidden",
+    `SELECT (SELECT COUNT(*) FROM submissions WHERE visibility = 'public') AS published, (SELECT COUNT(*) FROM checks c JOIN submissions s ON s.id = c.submission_id WHERE c.verdict IS NULL AND s.visibility = 'public' AND s.status = 'unverified') AS waiting, (SELECT COUNT(*) FROM checks WHERE verdict IN ('flagged', 'failed')) AS flagged, (${FLAGGED_WAITING}) AS flagged_waiting, (SELECT COUNT(*) FROM submissions WHERE status IN ('hidden', 'rejected')) AS hidden`,
   ).first();
   return json({ summary, total: results[0]?.total ?? 0, rows: results.map(({ total: _total, ...row }) => row) });
 }
 
 async function one(env: Env, id: string): Promise<Response> {
   const row = await env.DB.prepare(
-    "SELECT s.id, s.osu_id, a.username, a.previous_names, s.created_at, s.made_at, s.published_at, s.visibility, s.status, s.current_pp, s.potential_pp, s.lost_pp, s.global_rank, s.lost_total, s.lost_ranked, s.app, s.formula, c.verdict, c.notes, c.attempts, c.queued_at, c.checked_at, (SELECT COUNT(*) FROM scan_flags f WHERE f.osu_id = s.osu_id) AS flags, (SELECT MAX(f.at) FROM scan_flags f WHERE f.osu_id = s.osu_id) AS flagged_at, (SELECT COUNT(*) FROM submission_replays r WHERE r.submission_id = s.id) AS replays FROM submissions s JOIN accounts a ON a.osu_id = s.osu_id LEFT JOIN checks c ON c.submission_id = s.id WHERE s.id = ?",
+    "SELECT s.id, s.osu_id, a.username, a.previous_names, s.created_at, s.made_at, s.published_at, s.visibility, s.status, s.current_pp, s.potential_pp, s.lost_pp, s.global_rank, s.lost_total, s.lost_ranked, s.app, s.formula, c.verdict, c.notes, c.attempts, c.queued_at, c.checked_at, (SELECT COUNT(*) FROM submission_replays r WHERE r.submission_id = s.id) AS replays FROM submissions s JOIN accounts a ON a.osu_id = s.osu_id LEFT JOIN checks c ON c.submission_id = s.id WHERE s.id = ?",
   )
     .bind(id)
     .first<Record<string, unknown>>();
@@ -89,9 +91,6 @@ async function act(request: Request, env: Env, nowS: number, osuId: number, id: 
     const statements = [env.DB.prepare("UPDATE submissions SET status = ? WHERE id = ?").bind(status, id), note(env, nowS, osuId, "status", id, `${exists.status} -> ${status}`)];
     if (status === "unverified") {
       statements.push(requeue(env, nowS, id));
-    }
-    if (status === "verified") {
-      statements.push(env.DB.prepare("DELETE FROM scan_flags WHERE submission_id = ?").bind(id));
     }
     await env.DB.batch(statements);
     return json({ id, status });
@@ -138,7 +137,8 @@ export async function admin(request: Request, env: Env, nowS: number, path: stri
     return json({ error: "method_not_allowed" }, 405);
   }
   if (path === "me") {
-    return json({ admin: true, osu_id: osuId });
+    const waiting = await env.DB.prepare(FLAGGED_WAITING).first<{ count: number }>();
+    return json({ admin: true, osu_id: osuId, flagged_waiting: waiting?.count ?? 0 });
   }
   if (path === "scans") {
     return list(env, url);

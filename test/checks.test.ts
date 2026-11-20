@@ -56,10 +56,6 @@ async function checkOf(id: string) {
     .first<{ attempts: number; verdict: string | null; notes: string | null; checked_at: number | null }>();
 }
 
-async function flagsOf(osuId: number): Promise<number> {
-  return (await env.DB.prepare("SELECT COUNT(*) AS count FROM scan_flags WHERE osu_id = ?").bind(osuId).first<{ count: number }>())?.count ?? 0;
-}
-
 async function statusOf(id: string): Promise<string | undefined> {
   return (await env.DB.prepare("SELECT status FROM submissions WHERE id = ?").bind(id).first<{ status: string }>())?.status;
 }
@@ -184,8 +180,9 @@ describe("checks", () => {
       const run = checker((body) => (body.facts ? passed : { need: { user: true, beatmap_ids: [1, 2] } }));
       await runChecks(run.env, nowS());
       expect(run.calls).toHaveLength(2);
+      const created = await env.DB.prepare("SELECT created_at FROM submissions WHERE id = ?").bind(id).first<{ created_at: number }>();
       expect(run.calls[0]).toEqual({
-        submission: { id, osu_id: 7, made_at: 1_790_000_000, app: "0.7.27", formula: "2026.1026.0", scan: scanOf(7), flagged: 0 },
+        submission: { id, osu_id: 7, made_at: 1_790_000_000, scan_at: (created?.created_at ?? 0) - 86_400, app: "0.7.27", formula: "2026.1026.0", scan: scanOf(7) },
       });
       expect(run.calls[1].facts).toEqual({
         user: { pp: 1000, global_rank: 12345, hit_accuracy: 98.1 },
@@ -345,9 +342,9 @@ describe("checks", () => {
     }
   });
 
-  it("the checker gets the player's best scores when it asks", async () => {
+  it("the checker gets the player's best scores with their dates when it asks", async () => {
     const page = (count: number, start: number) =>
-      Array.from({ length: count }, (_, index) => ({ id: start + index, pp: 300 - (start + index) / 10, beatmap: { id: 5000 + start + index } }));
+      Array.from({ length: count }, (_, index) => ({ id: start + index, pp: 300 - (start + index) / 10, created_at: "2026-11-01T10:00:00Z", beatmap: { id: 5000 + start + index } }));
     for (const [osuId, first, second, offsets, total] of [
       [7, [...page(99, 0), { id: 99, pp: null, beatmap: { id: 5099 } }], page(30, 100), ["0", "100"], 129],
       [8, page(40, 0), [], ["0"], 40],
@@ -364,7 +361,7 @@ describe("checks", () => {
         await runChecks(run.env, nowS());
         const best = (run.calls.at(-1)?.facts as { best: { beatmap_id: number; pp: number }[] }).best;
         expect(best).toHaveLength(total);
-        expect(best[0]).toEqual({ beatmap_id: 5000, pp: 300 });
+        expect(best[0]).toEqual({ beatmap_id: 5000, pp: 300, ended_at: "2026-11-01T10:00:00Z" });
         const asked = osu.apiCalls().filter((call) => call.url.pathname === `/api/v2/users/${osuId}/scores/best`);
         expect(asked.map((call) => call.url.searchParams.get("offset"))).toEqual(offsets);
         expect(await statusOf(id)).toBe("verified");
@@ -600,38 +597,19 @@ describe("checks", () => {
     expect(statuses.filter((status) => status === "verified")).toHaveLength(3);
   });
 
-  it("a flagged verdict stays with the account after a delete and the next check hears of it", async () => {
+  it("a flagged check marks nothing on the account, so a later scan is checked like any other", async () => {
     const first = await published(7);
     const note = { code: "no_overwrite", beatmap_id: 1, flag: true, detail: "x" };
-    const flagging = checker(() => ({ verdict: "flagged", notes: [note] }));
-    await runChecks(flagging.env, nowS());
+    await runChecks(checker(() => ({ verdict: "flagged", notes: [note] })).env, nowS());
+    expect(await checkOf(first.id)).toMatchObject({ verdict: "flagged" });
+    expect(await statusOf(first.id)).toBe("unverified");
     expect((await SELF.fetch(`https://api.test/api/v1/submissions/${first.id}`, { method: "DELETE", headers: first.headers })).status).toBe(204);
-    expect(await flagsOf(7)).toBe(1);
     await env.DB.prepare("UPDATE submission_log SET at = at - 7200").run();
     const second = await published(7);
     const run = checker(() => passed);
     await runChecks(run.env, nowS() + 60);
-    expect((run.calls[0].submission as { flagged: number }).flagged).toBe(1);
+    expect(run.calls[0].submission).not.toHaveProperty("flagged");
     expect(await statusOf(second.id)).toBe("verified");
-    expect(await flagsOf(7)).toBe(1);
-    const other = await published(8);
-    const failing = checker(() => new Response("down", { status: 500 }));
-    for (let attempt = 0; attempt < 5; attempt++) {
-      await runChecks(failing.env, nowS() + 120 + attempt * 3600);
-    }
-    expect(await checkOf(other.id)).toMatchObject({ verdict: "failed" });
-    expect(await flagsOf(8)).toBe(0);
-  });
-
-  it("counts a scan flagged twice once and leaves its own flag out of its recheck", async () => {
-    const scan = await published(7);
-    const note = { code: "no_overwrite", beatmap_id: 1, flag: true, detail: "x" };
-    await runChecks(checker(() => ({ verdict: "flagged", notes: [note] })).env, nowS());
-    await env.DB.prepare("UPDATE checks SET verdict = NULL, attempts = 0 WHERE submission_id = ?").bind(scan.id).run();
-    const again = checker(() => ({ verdict: "flagged", notes: [note] }));
-    await runChecks(again.env, nowS() + 60);
-    expect((again.calls[0].submission as { flagged: number }).flagged).toBe(0);
-    expect(await flagsOf(7)).toBe(1);
   });
 
   it("a profile or best page osu! answers in a form nobody can read counts as a failed attempt", async () => {

@@ -6,6 +6,7 @@ import { notify } from "./notify";
 import { loadScan } from "./scans";
 
 const MAX_ATTEMPTS = 5;
+const DAY_S = 86_400;
 const STALLED_S = 6 * 3600;
 const RETRY_BASE_S = 60;
 const UNREADABLE = "osu! gave answers the check could not read";
@@ -33,9 +34,9 @@ interface Waiting {
   submission_id: string;
   attempts: number;
   facts: string | null;
-  flagged: number;
   osu_id: number;
   made_at: number;
+  created_at: number;
   app: string;
   formula: string;
 }
@@ -124,12 +125,6 @@ async function settle(env: Env, id: string, answer: Verdict, nowS: number): Prom
   ];
   if (answer.verdict === "passed") {
     statements.push(env.DB.prepare("UPDATE submissions SET status = 'verified' WHERE id = ? AND status = 'unverified'").bind(id));
-  } else {
-    statements.push(
-      env.DB.prepare(
-        "INSERT INTO scan_flags (submission_id, osu_id, at) SELECT id, osu_id, ? FROM submissions WHERE id = ? ON CONFLICT(submission_id) DO UPDATE SET at = excluded.at",
-      ).bind(nowS, id),
-    );
   }
   await env.DB.batch(statements);
 }
@@ -194,7 +189,7 @@ export async function runChecks(env: Env, nowS: number): Promise<void> {
 
 async function runOne(env: Env, nowS: number): Promise<boolean> {
   const waiting = await env.DB.prepare(
-    "SELECT c.submission_id, c.attempts, c.facts, (SELECT COUNT(*) FROM scan_flags f WHERE f.osu_id = s.osu_id AND f.submission_id <> s.id) AS flagged, s.osu_id, s.made_at, s.app, s.formula FROM checks c JOIN submissions s ON s.id = c.submission_id WHERE c.verdict IS NULL AND s.visibility = 'public' AND s.status = 'unverified' AND c.queued_at <= ? ORDER BY c.queued_at, c.submission_id LIMIT 1",
+    "SELECT c.submission_id, c.attempts, c.facts, s.osu_id, s.made_at, s.created_at, s.app, s.formula FROM checks c JOIN submissions s ON s.id = c.submission_id WHERE c.verdict IS NULL AND s.visibility = 'public' AND s.status = 'unverified' AND c.queued_at <= ? ORDER BY c.queued_at, c.submission_id LIMIT 1",
   )
     .bind(nowS)
     .first<Waiting>();
@@ -210,10 +205,10 @@ async function runOne(env: Env, nowS: number): Promise<boolean> {
     id: waiting.submission_id,
     osu_id: waiting.osu_id,
     made_at: waiting.made_at,
+    scan_at: Math.min(Math.max(waiting.made_at, waiting.created_at - DAY_S), waiting.created_at),
     app: waiting.app,
     formula: waiting.formula,
     scan,
-    flagged: waiting.flagged,
   };
   const read: Read = (path, version) => gateOf(env).lane(path, version);
   const gathered: Gathered = waiting.facts === null ? {} : JSON.parse(waiting.facts);

@@ -47,7 +47,7 @@ describe("admin panel", () => {
     const id = await published(11);
     const admin = await cookie(ADMIN);
     const me = await SELF.fetch("https://api.test/api/admin/me", { headers: { cookie: admin } });
-    expect(await me.json()).toEqual({ admin: true, osu_id: ADMIN });
+    expect(await me.json()).toEqual({ admin: true, osu_id: ADMIN, flagged_waiting: 0 });
     const list = await (await SELF.fetch("https://api.test/api/admin/scans?view=waiting", { headers: { cookie: admin } })).json<{
       summary: { published: number; waiting: number };
       rows: { id: string; username: string; status: string; verdict: string | null }[];
@@ -63,24 +63,29 @@ describe("admin panel", () => {
     expect(await hallIds()).toEqual([11]);
   });
 
-  it("clears the flag of a scan the admin marks verified and keeps the others", async () => {
-    const id = await published(12);
+  it("counts the flagged scans that wait for a decision, in the menu and the panel", async () => {
+    const waiting = await published(12);
+    const failed = await published(13);
+    const decided = await published(14);
     await env.DB.batch([
-      env.DB.prepare("UPDATE checks SET verdict = 'flagged', notes = '[]', attempts = 1 WHERE submission_id = ?").bind(id),
-      env.DB.prepare("INSERT INTO scan_flags (submission_id, osu_id, at) VALUES (?, 12, 1)").bind(id),
-      env.DB.prepare("INSERT INTO scan_flags (submission_id, osu_id, at) VALUES ('deleted-earlier', 12, 1)"),
+      env.DB.prepare("UPDATE checks SET verdict = 'flagged', notes = '[]', attempts = 1 WHERE submission_id IN (?, ?)").bind(waiting, decided),
+      env.DB.prepare("UPDATE checks SET verdict = 'failed', notes = '[]', attempts = 5 WHERE submission_id = ?").bind(failed),
+      env.DB.prepare("UPDATE submissions SET status = 'hidden' WHERE id = ?").bind(decided),
     ]);
     const admin = await cookie(ADMIN);
-    const flags = async () =>
-      (await (await SELF.fetch(`https://api.test/api/admin/scans/${id}`, { headers: { cookie: admin } })).json<{ flags: number }>()).flags;
-    expect(await flags()).toBe(2);
-    const answer = await SELF.fetch(`https://api.test/api/admin/scans/${id}/status`, {
+    const counts = async () => [
+      (await (await SELF.fetch("https://api.test/api/admin/me", { headers: { cookie: admin } })).json<{ flagged_waiting: number }>()).flagged_waiting,
+      (await (await SELF.fetch("https://api.test/api/admin/scans", { headers: { cookie: admin } })).json<{ summary: { flagged_waiting: number } }>()).summary
+        .flagged_waiting,
+    ];
+    expect(await counts()).toEqual([2, 2]);
+    const answer = await SELF.fetch(`https://api.test/api/admin/scans/${waiting}/status`, {
       method: "POST",
       headers: { cookie: admin, origin: SITE, "content-type": "application/json" },
       body: JSON.stringify({ status: "verified" }),
     });
     expect(answer.status).toBe(200);
-    expect(await flags()).toBe(1);
+    expect(await counts()).toEqual([1, 1]);
   });
 
   it("hides a scan from the Hall, brings it back for a new check and keeps a log", async () => {

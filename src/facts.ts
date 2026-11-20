@@ -22,6 +22,7 @@ export interface MapFacts {
 export interface BestScore {
   beatmap_id: number;
   pp: number;
+  ended_at: string | null;
 }
 
 export interface OnlineScore {
@@ -134,7 +135,8 @@ function pageOf(body: string): { plays: BestScore[]; size: number } | null {
   const plays = scores.flatMap((score) => {
     const fields = fieldsOf(score);
     const id = fieldsOf(fields?.beatmap)?.id;
-    return typeof fields?.pp === "number" && Number.isFinite(fields.pp) && Number.isInteger(id) ? [{ beatmap_id: id as number, pp: fields.pp }] : [];
+    const ended = typeof fields?.ended_at === "string" ? fields.ended_at : typeof fields?.created_at === "string" ? fields.created_at : null;
+    return typeof fields?.pp === "number" && Number.isFinite(fields.pp) && Number.isInteger(id) ? [{ beatmap_id: id as number, pp: fields.pp, ended_at: ended }] : [];
   });
   return { plays, size: scores.length };
 }

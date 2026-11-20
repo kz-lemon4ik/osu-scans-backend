@@ -162,6 +162,16 @@ function gapOf(row: Record<string, unknown>): number {
   return pp !== null && kept !== null ? pp - kept : Number.NEGATIVE_INFINITY;
 }
 
+function sums(rows: Record<string, unknown>[]): { average_gap: number | null; biggest_gap: number | null; oldest_played: string | null } {
+  const gaps = rows.map(gapOf).filter((gap) => Number.isFinite(gap));
+  const times = rows.map((row) => numberOr(row.unix_time)).filter((time): time is number => time !== null);
+  return {
+    average_gap: gaps.length > 0 ? gaps.reduce((total, gap) => total + gap, 0) / gaps.length : null,
+    biggest_gap: gaps.length > 0 ? Math.max(...gaps) : null,
+    oldest_played: times.length > 0 ? iso(Math.min(...times)) : null,
+  };
+}
+
 function detail(row: Row, scan: SavedScan | null, page: Page, files: Map<number, string>, place: number | null): Record<string, unknown> {
   const listed = scan ? rowsOf(scan) : [];
   const shownRows = page.gap ? [...listed].sort((a, b) => gapOf(b.row) - gapOf(a.row) || a.index - b.index) : listed;
@@ -178,6 +188,7 @@ function detail(row: Row, scan: SavedScan | null, page: Page, files: Map<number,
       current_accuracy: row.current_accuracy,
       potential_accuracy: row.potential_accuracy,
       lost_in_top: row.lost_in_top,
+      ...sums(listed.map((entry) => entry.row)),
     },
     lost_scores: shownRows.slice(page.offset, page.offset + page.limit).map(({ row: lost, index }) => lostScore(lost, files.get(index) ?? null)),
     total_count: scan ? shownRows.length : row.lost_total,

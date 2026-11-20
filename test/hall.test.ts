@@ -118,6 +118,9 @@ describe("hall of fame", () => {
         current_accuracy: 98.1,
         potential_accuracy: 98,
         lost_in_top: 2,
+        average_gap: 52,
+        biggest_gap: 53,
+        oldest_played: new Date(1_700_000_001 * 1000).toISOString(),
       },
       lost_scores: [
         {
@@ -153,6 +156,15 @@ describe("hall of fame", () => {
     const missing = await SELF.fetch("https://api.test/api/submissions/Nobody");
     expect(missing.status).toBe(404);
     expect(await missing.json()).toEqual({ error: "not_found" });
+  });
+
+  it("sums up every lost play of the scan, whatever page is asked", async () => {
+    await account(7, "Synthetic");
+    await scanFor(7, scanOf(7, { lost: [lostRow(1), { ...lostRow(2), pp: 300 }, { ...lostRow(3), unix_time: 1_600_000_000 }], lost_total: 3, lost_ranked: 3 }));
+    const body = await (await SELF.fetch("https://api.test/api/submissions/7?offset=2&limit=1")).json<{ summary_stats: Record<string, unknown> }>();
+    expect(body.summary_stats).toMatchObject({ average_gap: (51 + 150 + 53) / 3, biggest_gap: 150, oldest_played: new Date(1_600_000_000 * 1000).toISOString() });
+    const badge = await (await SELF.fetch("https://api.test/api/submissions/7?limit=0")).json<{ summary_stats: Record<string, unknown> }>();
+    expect(badge.summary_stats).toMatchObject({ average_gap: null, biggest_gap: null, oldest_played: null });
   });
 
   it("opens a profile by id first, even when another player is named that number", async () => {

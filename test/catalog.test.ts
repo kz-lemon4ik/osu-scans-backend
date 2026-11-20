@@ -39,7 +39,10 @@ function beatmapset(id: number, ranked: string, maps: { id: number; mode: string
   };
 }
 
-type Page = { beatmapsets: unknown[]; cursor_string: string | null };
+type Page = { beatmapsets: unknown[]; cursor_string: string | null; error?: string };
+
+const RECENT = new Date(Date.now() - 2 * 86_400_000).toISOString().replace(/\.\d{3}Z$/, "Z");
+const RECENT_DAY = RECENT.slice(0, 10);
 
 function search(pages: Record<string, Page>) {
   return (url: URL): Response | undefined => {
@@ -75,7 +78,7 @@ const FIRST: Record<string, Page> = {
     ],
     cursor_string: "c1",
   },
-  "ranked|ranked>=2007-01-01|c1": { beatmapsets: [beatmapset(2, "2008-01-01T00:00:00Z", [{ id: 21, mode: "osu", status: "approved" }])], cursor_string: null },
+  "ranked|ranked>=2007-01-01|c1": { beatmapsets: [beatmapset(2, RECENT, [{ id: 21, mode: "osu", status: "approved" }])], cursor_string: null },
   "loved|ranked>=2007-01-01|": { beatmapsets: [beatmapset(3, "2009-05-27T14:55:27Z", [{ id: 31, mode: "osu", status: "loved" }])], cursor_string: null },
 };
 
@@ -128,7 +131,7 @@ describe("the map catalog crawl", () => {
     osu = fakeOsu(
       search({
         ...FIRST,
-        "ranked|ranked>=2008-01-01|": { beatmapsets: [beatmapset(4, "2026-11-20T00:00:00Z", [{ id: 41, mode: "osu" }])], cursor_string: null },
+        [`ranked|ranked>=${RECENT_DAY}|`]: { beatmapsets: [beatmapset(4, RECENT, [{ id: 41, mode: "osu" }])], cursor_string: null },
         "loved|ranked>=2009-05-27|": { beatmapsets: [], cursor_string: null },
       }),
     );
@@ -143,8 +146,34 @@ describe("the map catalog crawl", () => {
     expect((await gate().crawl()).kind).toBe("ran");
     expect((await gate().crawl()).kind).toBe("ran");
     expect((await gate().crawl()).kind).toBe("idle");
-    expect(asked().slice(3)).toEqual(["ranked|ranked>=2008-01-01|", "loved|ranked>=2009-05-27|"]);
+    expect(asked().slice(3)).toEqual([`ranked|ranked>=${RECENT_DAY}|`, "loved|ranked>=2009-05-27|"]);
     expect(await env.DB.prepare("SELECT status FROM maps WHERE beatmap_id = 41").first("status")).toBe("ranked");
+  });
+
+  it("asks the same page again when osu! answers it with a search error", async () => {
+    osu = fakeOsu(
+      search({
+        "ranked|ranked>=2007-01-01|": FIRST["ranked|ranked>=2007-01-01|"],
+        "ranked|ranked>=2007-01-01|c1": { beatmapsets: [], cursor_string: null, error: "search failed" },
+      }),
+    );
+    expect((await gate().crawl()).kind).toBe("ran");
+    expect((await gate().crawl()).kind).toBe("busy");
+    await gate().crawl();
+    expect(asked()).toEqual(["ranked|ranked>=2007-01-01|", "ranked|ranked>=2007-01-01|c1", "ranked|ranked>=2007-01-01|c1"]);
+  });
+
+  it("goes back to ranked maps when the ranked pass stopped long before today", async () => {
+    osu = fakeOsu(
+      search({
+        "ranked|ranked>=2007-01-01|": { beatmapsets: [beatmapset(1, "2009-12-11T05:47:37Z", [{ id: 11, mode: "osu" }])], cursor_string: null },
+        "loved|ranked>=2007-01-01|": { beatmapsets: [beatmapset(3, RECENT, [{ id: 31, mode: "osu", status: "loved" }])], cursor_string: null },
+      }),
+    );
+    for (let step = 0; step < 3; step++) {
+      await gate().crawl();
+    }
+    expect(asked()).toEqual(["ranked|ranked>=2007-01-01|", "loved|ranked>=2007-01-01|", "ranked|ranked>=2009-12-11|"]);
   });
 
   it("runs a few pages a minute from the cron and stops when the lane is busy", async () => {

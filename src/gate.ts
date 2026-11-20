@@ -84,6 +84,7 @@ const USER_PATH = /^\/users\/[^/]+\/osu\?key=(id|username)$/;
 const CRAWL_FROM = "2007-01-01";
 const CRAWL_PAGE = 50;
 const CRAWL_AGAIN_MS = 24 * 3_600_000;
+const CRAWL_FRESH_MS = 30 * 24 * 3_600_000;
 const SET_FIELDS = ["id", "artist", "title", "creator", "status", "ranked_date", "user_id"];
 
 export function limits(env: Env): { rate: number; ceiling: number; accountCeiling: number; inline: number } {
@@ -499,6 +500,9 @@ export class OsuGate extends DurableObject<Env> {
       return null;
     }
     const page = typeof data === "object" && data !== null ? (data as Record<string, unknown>) : {};
+    if (page.error !== undefined && page.error !== null) {
+      return null;
+    }
     const sets = Array.isArray(page.beatmapsets) ? page.beatmapsets.filter((set): set is Record<string, unknown> => typeof set === "object" && set !== null) : [];
     return { sets, cursor: typeof page.cursor_string === "string" ? page.cursor_string : null };
   }
@@ -816,6 +820,9 @@ function nextCrawl(crawl: Crawl, page: SearchPage, now: number): Crawl {
   }
   if (crawl.status === "ranked") {
     return { ...crawl, status: "loved", from: dayOf(newest.loved), cursor: null, newest };
+  }
+  if (newest.ranked !== null && now - Date.parse(newest.ranked) > CRAWL_FRESH_MS) {
+    return { ...crawl, status: "ranked", from: dayOf(newest.ranked), cursor: null, newest };
   }
   return { ...crawl, cursor: null, newest, doneAt: now };
 }

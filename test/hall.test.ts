@@ -101,7 +101,7 @@ describe("hall of fame", () => {
     expect((await table()).map((row) => row.username)).toEqual(["Beta"]);
   });
 
-  it("puts everyone who shows +0.0 pp on one shared place, stronger players first", async () => {
+  it("lists everyone who shows +0.0 pp by their own pp, one place each", async () => {
     await account(1, "Alpha");
     await account(2, "Beta");
     await account(3, "Gamma");
@@ -116,11 +116,11 @@ describe("hall of fame", () => {
       ["Alpha", 1],
       ["Echo", 2],
       ["Gamma", 3],
-      ["Beta", 3],
-      ["Delta", 3],
+      ["Beta", 4],
+      ["Delta", 5],
     ]);
-    const page = await (await SELF.fetch("https://api.test/api/submissions/4")).json<{ hall_rank: number; hall_row: number }>();
-    expect([page.hall_rank, page.hall_row]).toEqual([3, 5]);
+    const page = await (await SELF.fetch("https://api.test/api/submissions/4")).json<{ hall_rank: number }>();
+    expect(page.hall_rank).toBe(5);
   });
 
   it("pages the lost plays of a player in the site's shape", async () => {
@@ -170,7 +170,6 @@ describe("hall of fame", () => {
       total_count: 3,
       verified: false,
       hall_rank: 1,
-      hall_row: 1,
       potential_rank: null,
       include_all: false,
     });

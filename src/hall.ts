@@ -11,7 +11,8 @@ const NOTABLE_RANK = 50;
 const NOTABLE = 12;
 const SHOWN = "s.visibility = 'public' AND s.status IN ('unverified', 'verified')";
 const LATEST = `${SHOWN} AND s.id = (SELECT t.id FROM submissions t WHERE t.osu_id = s.osu_id AND t.visibility = 'public' AND t.status IN ('unverified', 'verified') ORDER BY t.created_at DESC, t.id DESC LIMIT 1)`;
-const HALL = `WITH hall AS (SELECT s.osu_id, a.username, s.made_at, s.status, s.current_pp, s.potential_pp, s.lost_pp, s.lost_ranked, s.global_rank, ROW_NUMBER() OVER (ORDER BY s.lost_pp DESC, s.created_at ASC, s.id) AS place FROM submissions s JOIN accounts a ON a.osu_id = s.osu_id WHERE ${LATEST})`;
+const SHOWN_GAIN = "CASE WHEN ROUND(s.lost_pp, 1) > 0 THEN s.lost_pp ELSE 0 END";
+const HALL = `WITH hall AS (SELECT s.osu_id, a.username, s.made_at, s.status, s.current_pp, s.potential_pp, s.lost_pp, s.lost_ranked, s.global_rank, RANK() OVER (ORDER BY ${SHOWN_GAIN} DESC) AS place, ROW_NUMBER() OVER (ORDER BY ${SHOWN_GAIN} DESC, s.current_pp DESC, s.created_at ASC, s.id) AS seq FROM submissions s JOIN accounts a ON a.osu_id = s.osu_id WHERE ${LATEST})`;
 
 interface Row {
   id: string;
@@ -100,7 +101,7 @@ export async function table(env: Env, url: URL): Promise<Response> {
   const ids = idsOf(url.searchParams.get("ids"));
   const notable = url.searchParams.get("notable") === "1";
   const filter = ids !== null ? "WHERE osu_id IN (SELECT value FROM json_each(?))" : notable ? "WHERE status = 'verified' AND global_rank BETWEEN 1 AND ?" : "WHERE ? IS NULL";
-  const order = notable ? "global_rank, place" : "place";
+  const order = notable ? "global_rank, seq" : "seq";
   const { results } = await env.DB.prepare(`${HALL} SELECT *, COUNT(*) OVER () AS total FROM hall ${filter} ORDER BY ${order} LIMIT ? OFFSET ?`)
     .bind(ids !== null ? JSON.stringify(ids) : notable ? NOTABLE_RANK : null, notable ? Math.min(page.limit, NOTABLE) : page.limit, page.offset)
     .all<Placed>();

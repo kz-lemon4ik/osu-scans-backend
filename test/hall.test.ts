@@ -101,6 +101,28 @@ describe("hall of fame", () => {
     expect((await table()).map((row) => row.username)).toEqual(["Beta"]);
   });
 
+  it("puts everyone who shows +0.0 pp on one shared place, stronger players first", async () => {
+    await account(1, "Alpha");
+    await account(2, "Beta");
+    await account(3, "Gamma");
+    await account(4, "Delta");
+    await account(5, "Echo");
+    await scanFor(4, gain(4, 1500, 1500));
+    await scanFor(2, gain(2, 2000, 2000));
+    await scanFor(1, gain(1, 1000, 1100));
+    await scanFor(3, gain(3, 3000, 3000.04));
+    await scanFor(5, gain(5, 4000, 4006.2));
+    expect((await table()).map((row) => [row.username, row.place])).toEqual([
+      ["Alpha", 1],
+      ["Echo", 2],
+      ["Gamma", 3],
+      ["Beta", 3],
+      ["Delta", 3],
+    ]);
+    const page = await (await SELF.fetch("https://api.test/api/submissions/4")).json<{ hall_rank: number }>();
+    expect(page.hall_rank).toBe(3);
+  });
+
   it("pages the lost plays of a player in the site's shape", async () => {
     await account(7, "Synthetic");
     await scanFor(7, scanOf(7, { lost: [lostRow(1), lostRow(2), lostRow(3)], lost_total: 3, lost_ranked: 3 }));

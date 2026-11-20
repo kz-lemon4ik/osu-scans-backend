@@ -130,6 +130,44 @@ describe("the slow lane", () => {
     expect(await laneSpent()).toBe(1);
   });
 
+  it("a player's request does not run the checker's maps while its own wait for a retry", async () => {
+    osu = fakeOsu(failing(7000));
+    await gate().enqueue("player:1", [7000], []);
+    await gate().enqueue(LANE, [5000], []);
+    expect(askedMaps()).toEqual([7000]);
+    await gate().enqueue("player:1", [7000], []);
+    expect(askedMaps()).toEqual([7000]);
+    await runDurableObjectAlarm(gate());
+    expect(askedMaps()).toEqual([7000, 5000]);
+  });
+
+  it("charges the day's ceiling for the map batches the queue sends", async () => {
+    osu = fakeOsu(maps);
+    await runInDurableObject(gate(), async (_: OsuGate, state) => {
+      await state.storage.put("day", { date: new Date().toISOString().slice(0, 10), count: Number(env.DAILY_CEILING) - 3 });
+      await state.storage.put("token", { value: "t0", expiresAt: Date.now() + 86_400_000 });
+    });
+    await abortAllDurableObjects();
+    await gate().enqueue("player:1", Array.from({ length: 120 }, (_, index) => 9000 + index), []);
+    expect(askedMaps()).toHaveLength(120);
+    expect(await gate().lane("/users/3/osu?key=id")).toEqual({ kind: "busy_today" });
+  });
+
+  it("wakes to purge old answers at most once a minute", async () => {
+    await runInDurableObject(gate(), async (_: OsuGate, state) => {
+      for (const [path, age] of [
+        ["/users/1/osu?key=id", 5 * 60_000 + 2000],
+        ["/users/2/osu?key=id", 5 * 60_000 - 1000],
+      ] as const) {
+        state.storage.sql.exec("INSERT INTO cache (path, status, body, at) VALUES (?, 200, '{}', ?)", path, Date.now() - age);
+      }
+      await state.storage.setAlarm(Date.now());
+    });
+    expect(await runDurableObjectAlarm(gate())).toBe(true);
+    const alarm = await runInDurableObject(gate(), (_: OsuGate, state) => state.storage.getAlarm());
+    expect((alarm ?? 0) - Date.now()).toBeGreaterThanOrEqual(55_000);
+  });
+
   it("a 429 on the lane pauses the lane and the queue", async () => {
     osu = fakeOsu((url) =>
       url.pathname === "/api/v2/users/1/osu" ? new Response("slow", { status: 429, headers: { "retry-after": "30" } }) : maps(url),

@@ -51,7 +51,7 @@ describe("player data", () => {
         .toArray()
         .map((row) => row.path),
     );
-    expect(paths).toEqual(["/users/8/osu?key=id"]);
+    expect(paths.sort()).toEqual(["/users/8/osu?key=id", "/users/Synthetic/osu?key=username"]);
   });
 
   it("drops a token osu! no longer accepts and gets a new one", async () => {
@@ -136,6 +136,37 @@ describe("player data", () => {
     expect(wait).toBeGreaterThanOrEqual(1);
     expect(await response.json()).toEqual({ retry_after: wait });
     expect(osu.calls).toHaveLength(0);
+  });
+
+  it("keeps a profile found by name under its id too, and one found by id under its name", async () => {
+    const other = { id: 8, username: "Other", statistics: { pp: 99 } };
+    osu = fakeOsu((url) => {
+      if (url.pathname === "/api/v2/users/Synthetic/osu") {
+        return Response.json(user);
+      }
+      return url.pathname === "/api/v2/users/8/osu" ? Response.json(other) : undefined;
+    });
+    expect((await get("/api/v1/osu/users/Synthetic/osu?key=username")).status).toBe(200);
+    expect(await (await get("/api/v1/osu/users/7/osu?key=id")).json()).toEqual(user);
+    expect((await get("/api/v1/osu/users/8/osu?key=id")).status).toBe(200);
+    expect(await (await get("/api/v1/osu/users/Other/osu?key=username")).json()).toEqual(other);
+    expect(osu.apiCalls()).toHaveLength(2);
+  });
+
+  it("serves cached answers above the day's ceiling and spends it only on requests that go to osu!", async () => {
+    osu = fakeOsu((url) => (/^\/api\/v2\/users\/\d+\/osu$/.test(url.pathname) ? Response.json(user) : undefined));
+    await runInDurableObject(gate(), async (_: OsuGate, state) => {
+      await state.storage.put("day", { date: new Date().toISOString().slice(0, 10), count: Number(env.DAILY_CEILING) - 2 });
+      await state.storage.put("token", { value: "t0", expiresAt: Date.now() + 86_400_000 });
+    });
+    await abortAllDurableObjects();
+    for (let i = 0; i < 4; i++) {
+      expect((await get("/api/v1/osu/users/7/osu?key=id")).status).toBe(200);
+    }
+    expect((await get("/api/v1/osu/users/8/osu?key=id")).status).toBe(200);
+    expect((await get("/api/v1/osu/users/9/osu?key=id")).status).toBe(503);
+    expect((await get("/api/v1/osu/users/7/osu?key=id")).status).toBe(200);
+    expect(osu.apiCalls()).toHaveLength(2);
   });
 
   it("answers 503 busy_today above the daily ceiling", async () => {

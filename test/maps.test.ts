@@ -195,6 +195,19 @@ describe("maps", () => {
     expect(osu.apiCalls().flatMap((call) => call.url.searchParams.getAll("ids[]"))).toEqual(["11"]);
   });
 
+  it("writes a refreshed map once, without clearing its own checksum first", async () => {
+    osu = osuKnowing(() => true);
+    await seed(11, "qualified", now() - 8 * DAY);
+    await env.DB.batch([
+      env.DB.prepare("CREATE TABLE cleared (beatmap_id INTEGER)"),
+      env.DB.prepare("CREATE TRIGGER clearing AFTER UPDATE OF md5 ON maps WHEN NEW.md5 IS NULL BEGIN INSERT INTO cleared VALUES (NEW.beatmap_id); END"),
+    ]);
+    expect(idsOf((await ask(1, [11])).body)).toEqual([11]);
+    expect(osu.apiCalls().flatMap((call) => call.url.searchParams.getAll("ids[]"))).toEqual(["11"]);
+    expect((await env.DB.prepare("SELECT COUNT(*) AS count FROM cleared").first<{ count: number }>())?.count).toBe(0);
+    expect(await env.DB.prepare("SELECT md5 FROM maps WHERE beatmap_id = 11").first()).toEqual({ md5: md5Of(11) });
+  });
+
   it("keeps maps queued and tells the app to wait out the backoff when osu! fails", async () => {
     osu = fakeOsu(() => new Response("down", { status: 502 }));
     await ask(1, [21]);

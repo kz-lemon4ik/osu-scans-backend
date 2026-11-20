@@ -63,6 +63,7 @@ const PLAYER_CALLS_PER_MINUTE = 6;
 const LANE_FREE_SLOTS = PLAYER_HEADROOM + 10;
 const MIN_RATE = LANE_FREE_SLOTS + 2;
 const MD5 = /^[0-9a-f]{32}$/;
+const USER_PATH = /^\/users\/[^/]+\/osu\?key=(id|username)$/;
 
 export function limits(env: Env): { rate: number; ceiling: number; accountCeiling: number; inline: number } {
   const rate = Number(env.OSU_RATE_PER_MINUTE);
@@ -131,15 +132,11 @@ export class OsuGate extends DurableObject<Env> {
     const { rate, ceiling, accountCeiling, inline } = limits(this.env);
     const now = Date.now();
     const keys = [...ids.map((id) => `id:${id}`), ...md5s.map((md5) => `md5:${md5}`)];
-    const admitted = this.admit(
-      source,
-      ceiling,
-      source === LANE ? Number.POSITIVE_INFINITY : accountCeiling,
-      this.adds(source, keys, now),
-    );
-    await this.saveDay();
-    if (!admitted) {
+    if (this.overCeiling(ceiling) || (source !== LANE && this.usageOf(source) >= accountCeiling)) {
       return { kind: "busy_today" };
+    }
+    if (this.adds(source, keys, now)) {
+      this.counted(source);
     }
     for (const id of ids) {
       this.want(source, "id", String(id), now);
@@ -155,7 +152,7 @@ export class OsuGate extends DurableObject<Env> {
       if (this.alone(source) && this.callsFor(source, now) <= inline) {
         let step: Step = { kind: "ran" };
         while (step.kind === "ran" && this.alone(source)) {
-          step = await this.step(Date.now());
+          step = await this.step(Date.now(), source);
         }
       }
       if (this.items.size > 0) {
@@ -240,7 +237,7 @@ export class OsuGate extends DurableObject<Env> {
     return Math.ceil(ids / BATCH) + md5s;
   }
 
-  private async step(now: number): Promise<Step> {
+  private async step(now: number, only?: string): Promise<Step> {
     if (this.items.size === 0) {
       return { kind: "empty" };
     }
@@ -250,7 +247,10 @@ export class OsuGate extends DurableObject<Env> {
     if (this.pausedUntil > now) {
       return { kind: "later", at: this.pausedUntil };
     }
-    const batch = this.nextBatch(now);
+    if (this.overCeiling(limits(this.env).ceiling)) {
+      return { kind: "later", at: now + MINUTE_MS };
+    }
+    const batch = this.nextBatch(now, only);
     if ("readyAt" in batch) {
       return { kind: "later", at: Math.max(batch.readyAt, now + NEXT_RUN_MS) };
     }
@@ -315,16 +315,18 @@ export class OsuGate extends DurableObject<Env> {
 
   async player(path: string, source: string): Promise<GateAnswer> {
     const { rate, ceiling, accountCeiling } = limits(this.env);
-    const admitted = this.admit(source, ceiling, accountCeiling);
-    await this.saveDay();
-    if (!admitted) {
+    if (this.usageOf(source) >= accountCeiling) {
       return { kind: "busy_today" };
     }
+    this.counted(source);
     const now = Date.now();
     this.purgeCache(now);
     const cached = this.cached(path);
     if (cached) {
       return cached;
+    }
+    if (this.overCeiling(ceiling)) {
+      return { kind: "busy_today" };
     }
     const recent = (this.playerCalls.get(source) ?? []).filter((at) => at > now - MINUTE_MS);
     if (recent.length >= PLAYER_CALLS_PER_MINUTE) {
@@ -355,7 +357,7 @@ export class OsuGate extends DurableObject<Env> {
     if (this.playersDue(now)) {
       return { kind: "busy", retryAfter: 1 };
     }
-    if (!this.admit(LANE, ceiling, Number.POSITIVE_INFINITY, false)) {
+    if (this.overCeiling(ceiling)) {
       return { kind: "busy_today" };
     }
     const token = await this.freshToken(now);
@@ -363,8 +365,7 @@ export class OsuGate extends DurableObject<Env> {
     if (wait > 0) {
       return { kind: "busy", retryAfter: Math.max(1, Math.ceil(wait / 1000)) };
     }
-    this.admit(LANE, ceiling, Number.POSITIVE_INFINITY);
-    await this.saveDay();
+    this.counted(LANE);
     return this.fetchCached(path, version, token, now);
   }
 
@@ -404,16 +405,18 @@ export class OsuGate extends DurableObject<Env> {
     }
     const body = await response.text();
     if (response.status === 200 || response.status === 404) {
-      this.ctx.storage.sql.exec(
-        "INSERT OR REPLACE INTO cache (path, status, body, at) VALUES (?, ?, ?, ?)",
-        path,
-        response.status,
-        body,
-        now,
-      );
+      this.remember(path, response.status, body, now);
+      const other = response.status === 200 ? otherUserPath(path, body) : null;
+      if (other) {
+        this.remember(other, 200, body, now);
+      }
       await this.scheduleCachePurge();
     }
     return { kind: "ok", status: response.status, body };
+  }
+
+  private remember(path: string, status: number, body: string, now: number): void {
+    this.ctx.storage.sql.exec("INSERT OR REPLACE INTO cache (path, status, body, at) VALUES (?, ?, ?, ?)", path, status, body, now);
   }
 
   private adds(source: string, keys: string[], now: number): boolean {
@@ -456,12 +459,12 @@ export class OsuGate extends DurableObject<Env> {
     return Math.min(60, Math.max(2, Math.ceil(Math.max(queued, waiting) / 1000)));
   }
 
-  private nextBatch(now: number): Batch | { readyAt: number } {
+  private nextBatch(now: number, only?: string): Batch | { readyAt: number } {
     let best: string | null = null;
     let readyAt = Infinity;
     const yieldLane = this.playersDue(now);
     for (const [source, keys] of this.bySource) {
-      if (source === LANE && yieldLane) {
+      if ((source === LANE && yieldLane) || (only !== undefined && source !== only)) {
         continue;
       }
       let ready = false;
@@ -558,7 +561,7 @@ export class OsuGate extends DurableObject<Env> {
     if (oldest === null) {
       return;
     }
-    const due = oldest + CACHE_MS + NEXT_RUN_MS;
+    const due = Math.max(oldest + CACHE_MS + NEXT_RUN_MS, Date.now() + MINUTE_MS);
     const alarm = await this.ctx.storage.getAlarm();
     if (alarm === null || alarm > due) {
       await this.ctx.storage.setAlarm(due);
@@ -582,8 +585,15 @@ export class OsuGate extends DurableObject<Env> {
     const foundIds = new Set(rows.map((row) => row.map.id));
     const missingIds = askedIds.filter((id) => !foundIds.has(id));
     const statements: D1PreparedStatement[] = [];
-    for (const md5s of chunked(checksums, 100)) {
-      statements.push(db.prepare(`UPDATE maps SET md5 = NULL WHERE md5 IN (${md5s.map(() => "?").join(", ")})`).bind(...md5s));
+    const held = rows.flatMap((row) => (row.checksum === null ? [] : [[row.map.id, row.checksum]]));
+    if (held.length > 0) {
+      statements.push(
+        db
+          .prepare(
+            "UPDATE maps SET md5 = NULL WHERE md5 IN (SELECT json_extract(value, '$[1]') FROM json_each(?1)) AND (beatmap_id, md5) NOT IN (SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?1))",
+          )
+          .bind(JSON.stringify(held)),
+      );
     }
     for (const chunk of chunked(rows, 20)) {
       statements.push(
@@ -638,31 +648,34 @@ export class OsuGate extends DurableObject<Env> {
       this.calls = record(this.calls, now, keep);
     }
     await this.ctx.storage.put("calls", this.calls);
+    this.today();
+    this.day.count += count;
+    this.unsaved += count;
+    await this.saveDay();
     return 0;
   }
 
-  private admit(source: string, ceiling: number, accountCeiling: number, spend = true): boolean {
+  private today(): void {
     const date = new Date().toISOString().slice(0, 10);
     if (this.day.date !== date) {
       this.day = { date, count: 0 };
       this.unsaved = DAY_FLUSH;
       this.ctx.storage.sql.exec("DELETE FROM usage");
     }
-    const used =
-      this.ctx.storage.sql.exec<{ count: number }>("SELECT count FROM usage WHERE source = ?", source).toArray()[0]?.count ?? 0;
-    if (this.day.count >= ceiling || used >= accountCeiling) {
-      return false;
-    }
-    if (!spend) {
-      return true;
-    }
-    this.ctx.storage.sql.exec(
-      "INSERT INTO usage (source, count) VALUES (?, 1) ON CONFLICT(source) DO UPDATE SET count = count + 1",
-      source,
-    );
-    this.day.count += 1;
-    this.unsaved += 1;
-    return true;
+  }
+
+  private overCeiling(ceiling: number): boolean {
+    this.today();
+    return this.day.count >= ceiling;
+  }
+
+  private usageOf(source: string): number {
+    this.today();
+    return this.ctx.storage.sql.exec<{ count: number }>("SELECT count FROM usage WHERE source = ?", source).toArray()[0]?.count ?? 0;
+  }
+
+  private counted(source: string): void {
+    this.ctx.storage.sql.exec("INSERT INTO usage (source, count) VALUES (?, 1) ON CONFLICT(source) DO UPDATE SET count = count + 1", source);
   }
 
   private async saveDay(): Promise<void> {
@@ -671,6 +684,24 @@ export class OsuGate extends DurableObject<Env> {
       await this.ctx.storage.put("day", this.day);
     }
   }
+}
+
+function otherUserPath(path: string, body: string): string | null {
+  const key = path.match(USER_PATH)?.[1];
+  let user: unknown;
+  try {
+    user = JSON.parse(body);
+  } catch {
+    return null;
+  }
+  const fields = typeof user === "object" && user !== null ? (user as Record<string, unknown>) : {};
+  if (key === "username" && Number.isInteger(fields.id) && (fields.id as number) > 0) {
+    return `/users/${fields.id}/osu?key=id`;
+  }
+  if (key === "id" && typeof fields.username === "string" && fields.username !== "") {
+    return `/users/${encodeURIComponent(fields.username)}/osu?key=username`;
+  }
+  return null;
 }
 
 export function chunked<T>(items: T[], size: number): T[][] {

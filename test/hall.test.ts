@@ -119,8 +119,8 @@ describe("hall of fame", () => {
       ["Beta", 3],
       ["Delta", 3],
     ]);
-    const page = await (await SELF.fetch("https://api.test/api/submissions/4")).json<{ hall_rank: number }>();
-    expect(page.hall_rank).toBe(3);
+    const page = await (await SELF.fetch("https://api.test/api/submissions/4")).json<{ hall_rank: number; hall_row: number }>();
+    expect([page.hall_rank, page.hall_row]).toEqual([3, 5]);
   });
 
   it("pages the lost plays of a player in the site's shape", async () => {
@@ -170,6 +170,7 @@ describe("hall of fame", () => {
       total_count: 3,
       verified: false,
       hall_rank: 1,
+      hall_row: 1,
       potential_rank: null,
       include_all: false,
     });

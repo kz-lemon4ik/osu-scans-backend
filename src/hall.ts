@@ -41,6 +41,11 @@ interface Page {
   gap: boolean;
 }
 
+interface Spot {
+  place: number;
+  seq: number;
+}
+
 interface Placed {
   osu_id: number;
   username: string;
@@ -174,7 +179,7 @@ function sums(rows: Record<string, unknown>[]): { average_gap: number | null; bi
   };
 }
 
-function detail(row: Row, scan: SavedScan | null, page: Page, files: Map<number, string>, place: number | null): Record<string, unknown> {
+function detail(row: Row, scan: SavedScan | null, page: Page, files: Map<number, string>, place: Spot | null): Record<string, unknown> {
   const listed = scan ? rowsOf(scan) : [];
   const shownRows = page.gap ? [...listed].sort((a, b) => gapOf(b.row) - gapOf(a.row) || a.index - b.index) : listed;
   const potential = rowOf(scan?.potential) ?? {};
@@ -195,7 +200,8 @@ function detail(row: Row, scan: SavedScan | null, page: Page, files: Map<number,
     lost_scores: shownRows.slice(page.offset, page.offset + page.limit).map(({ row: lost, index }) => lostScore(lost, files.get(index) ?? null)),
     total_count: scan ? shownRows.length : row.lost_total,
     verified: row.status === "verified",
-    hall_rank: place,
+    hall_rank: place?.place ?? null,
+    hall_row: place?.seq ?? null,
     potential_rank: row.potential_rank,
     include_all: row.include_all === null ? null : row.include_all === 1,
   };
@@ -262,11 +268,11 @@ async function shown(env: Env, found: Row | null, page: Page, latest: boolean): 
   }
   const asked = [
     ...(page.limit > 0 || page.potential ? [env.DB.prepare("SELECT row, sha256 FROM submission_replays WHERE submission_id = ?").bind(row.id)] : []),
-    ...(latest ? [env.DB.prepare(`${HALL} SELECT place FROM hall WHERE osu_id = ?`).bind(row.osu_id)] : []),
+    ...(latest ? [env.DB.prepare(`${HALL} SELECT place, seq FROM hall WHERE osu_id = ?`).bind(row.osu_id)] : []),
   ];
   const answers = asked.length > 0 ? await env.DB.batch<Record<string, unknown>>(asked) : [];
   const files = page.limit > 0 || page.potential ? (answers[0].results as { row: number; sha256: string }[]) : [];
-  const place = latest ? ((answers.at(-1)?.results[0] as { place: number } | undefined)?.place ?? null) : null;
+  const place = latest ? ((answers.at(-1)?.results[0] as Spot | undefined) ?? null) : null;
   return json(detail(row, scan, page, new Map(files.map(({ row: index, sha256 }) => [index, sha256])), place));
 }
 

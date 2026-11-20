@@ -47,7 +47,7 @@ function onlineBest(scan: SavedScan): Map<number, number> {
 async function trackScan(env: Env, osuId: number, scan: SavedScan, createdAt: number): Promise<D1PreparedStatement[]> {
   const at = Math.min(Math.max(scan.made_at, createdAt - DAY_S), createdAt);
   const [newest, known] = await env.DB.batch<{ newest: number | null; count: number }>([
-    env.DB.prepare("SELECT MAX(MIN(MAX(made_at, created_at - ?), created_at)) AS newest FROM submissions WHERE osu_id = ? AND progress_at IS NOT NULL").bind(DAY_S, osuId),
+    env.DB.prepare("SELECT MAX(MIN(MAX(made_at, created_at - ?), created_at)) AS newest FROM submissions WHERE osu_id = ? AND (progress_at IS NOT NULL OR (visibility = 'public' AND status IN ('unverified', 'verified')))").bind(DAY_S, osuId),
     env.DB.prepare("SELECT COUNT(*) AS count FROM fix_list WHERE osu_id = ?").bind(osuId),
   ]);
   const latest = newest.results[0]?.newest ?? null;

@@ -134,6 +134,23 @@ describe("the fix list", () => {
       [2, "open"],
     ]);
   });
+
+  it("does not let an older scan nobody tracked rewind the list of a newer listed scan", async () => {
+    const older = await publish(7, scanWith(7, [1, 2, 3]), "unverified");
+    await env.DB.prepare("UPDATE submissions SET visibility = 'private' WHERE id = ?").bind(older).run();
+    const newer = await publish(7, scanWith(7, [2, 3, 4, 5], MADE + 100));
+    await trackProgress(env, nowS());
+    await env.DB.batch([
+      env.DB.prepare("UPDATE submissions SET visibility = 'public', published_at = published_at - 60 WHERE id = ?").bind(older),
+      env.DB.prepare("UPDATE submissions SET progress_at = NULL WHERE id = ?").bind(newer),
+    ]);
+    await trackProgress(env, nowS());
+    expect(await listOf(7)).toEqual(
+      [2, 3, 4, 5].map((beatmap_id) => ({ beatmap_id, state: "open", later: 0, in_scan: 1, first_at: MADE + 100, seen_at: MADE + 100 })),
+    );
+    const marked = await env.DB.prepare("SELECT progress_at FROM submissions WHERE id = ?").bind(older).first<{ progress_at: number | null }>();
+    expect(marked?.progress_at).not.toBeNull();
+  });
 });
 
 interface Seed {

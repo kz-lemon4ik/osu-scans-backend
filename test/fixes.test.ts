@@ -654,14 +654,23 @@ describe("the progress page", () => {
     expect((await (await SELF.fetch("https://api.test/api/v1/progress/7?limit=6&offset=0&noise=1")).json<{ total: number }>()).total).toBe(1);
   });
 
-  it("keeps the progress page for a minute at the edge", async () => {
+  it("treats every offset past the last page as the same page", async () => {
+    await publish(7, scanWith(7, [9]));
+    await env.DB.batch([plainRow(1, "open")]);
+    expect((await (await SELF.fetch("https://api.test/api/v1/progress/7?offset=20000&limit=3")).json<{ total: number }>()).total).toBe(1);
+    await env.DB.batch([plainRow(2, "open")]);
+    expect((await (await SELF.fetch("https://api.test/api/v1/progress/7?offset=99999999&limit=3")).json<{ total: number }>()).total).toBe(1);
+  });
+
+  it("keeps the progress page for a minute at the edge and tells browsers not to keep it", async () => {
     await publish(7, scanWith(7, [9]));
     await env.DB.batch([plainRow(1, "open")]);
     const first = await SELF.fetch("https://api.test/api/v1/progress/7?offset=0&limit=7");
-    expect(first.headers.get("cache-control")).toBe("public, max-age=60");
+    expect(first.headers.get("cache-control")).toBe("private, no-cache");
     expect((await first.json<{ total: number }>()).total).toBe(1);
     await env.DB.batch([plainRow(2, "open")]);
     const second = await SELF.fetch("https://api.test/api/v1/progress/7?offset=0&limit=7");
+    expect(second.headers.get("cache-control")).toBe("private, no-cache");
     expect((await second.json<{ total: number }>()).total).toBe(1);
   });
 

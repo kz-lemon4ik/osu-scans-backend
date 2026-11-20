@@ -3,7 +3,7 @@ import { gateOf } from "./gate";
 import { ranker } from "./osudaily";
 import { TOLERANCE, fixOf, fixScoresOf, lostOf, medalsOf, mergedFix, type Fix, type MedalId, type Row } from "./progress";
 import { loadScan } from "./scans";
-import { json, type SavedScan } from "./submissions";
+import { json, privately, type SavedScan } from "./submissions";
 
 const TRACKED_PER_TICK = 5;
 const SELECTED_PER_TICK = 60;
@@ -14,6 +14,7 @@ const MAX_TRIES = 3;
 const SCORES_VERSION = "20240529";
 const PAGE_SIZE = 20;
 const PAGE_LIMIT = 50;
+const MAX_OFFSET = 10_000;
 const DAY_S = 86400;
 const WEEK_S = 7 * DAY_S;
 const LISTED = "SELECT osu_id FROM submissions WHERE visibility = 'public' AND status IN ('unverified', 'verified')";
@@ -303,11 +304,11 @@ export async function progressPage(env: Env, osuId: number, offset: number, limi
     return json({ error: "not_found" }, 404);
   }
   const take = Math.min(PAGE_LIMIT, Math.max(1, Number.isFinite(limit) ? Math.floor(limit) : PAGE_SIZE));
-  const skip = Math.max(0, Number.isFinite(offset) ? Math.floor(offset) : 0);
+  const skip = Math.min(MAX_OFFSET, Math.max(0, Number.isFinite(offset) ? Math.floor(offset) : 0));
   const key = new Request(`${origin}/api/v1/progress/${osuId}?offset=${skip}&limit=${take}`);
   const cached = await caches.default.match(key);
   if (cached) {
-    return cached;
+    return privately(cached);
   }
   const { list, earned } = await loadList(env, osuId);
   const [page, later] = await env.DB.batch<Listed | { count: number }>([
@@ -326,5 +327,5 @@ export async function progressPage(env: Env, osuId: number, offset: number, limi
   });
   answer.headers.set("cache-control", "public, max-age=60");
   await caches.default.put(key, answer.clone());
-  return answer;
+  return privately(answer);
 }

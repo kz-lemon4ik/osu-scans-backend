@@ -177,6 +177,37 @@ describe("hall of fame", () => {
     expect((await (await SELF.fetch("https://api.test/api/submissions/synthetic?limit=0")).json<{ metadata: { user_id: number } }>()).metadata.user_id).toBe(7);
   });
 
+  it("gives a Potential Top row the replay shared with its lost play", async () => {
+    await account(7, "Synthetic");
+    const id = await scanFor(
+      7,
+      scanOf(7, {
+        lost: [lostRow(1), lostRow(2)],
+        lost_total: 2,
+        lost_ranked: 2,
+        potential: {
+          current_pp: 1000,
+          potential_pp: 1054.5,
+          global_rank: 107,
+          lost_in_top: 2,
+          rows: [
+            { ...lostRow(2), place: 1, weight: 1, weighted: 202, lost: true },
+            { ...lostRow(1), place: 2, weight: 0.95, weighted: 190.95, lost: true },
+            { ...lostRow(9), pp: 190, place: 3, weight: 0.9025, weighted: 171.475, lost: false },
+          ],
+          online: [],
+        },
+      }),
+    );
+    await env.DB.prepare("INSERT INTO submission_replays (submission_id, row, sha256) VALUES (?, 1, ?)").bind(id, "b".repeat(64)).run();
+    const answer = await (await SELF.fetch("https://api.test/api/submissions/7?offset=0&limit=1&with=potential")).json<{ potential_top: { beatmap_id: number; replay: string | null }[] }>();
+    expect(answer.potential_top.map((row) => [row.beatmap_id, row.replay])).toEqual([
+      [2, "b".repeat(64)],
+      [1, null],
+      [9, null],
+    ]);
+  });
+
   it("says whether the scan included loved and unranked maps", async () => {
     await account(7, "Synthetic");
     await account(8, "Other");

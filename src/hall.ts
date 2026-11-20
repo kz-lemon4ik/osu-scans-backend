@@ -1,5 +1,6 @@
 import { sessionOf } from "./auth";
 import type { Env } from "./env";
+import { topMatches } from "./matches";
 import { loadScan } from "./scans";
 import { GRADES, MODS, TOP_ROWS, json, keptNumbers, ownList, privately, type SavedScan } from "./submissions";
 
@@ -145,9 +146,9 @@ export function lostScore(row: Record<string, unknown>, replay: string | null): 
   };
 }
 
-function potentialRow(row: Record<string, unknown>): Record<string, unknown> {
+function potentialRow(row: Record<string, unknown>, replay: string | null): Record<string, unknown> {
   return {
-    ...lostScore(row, null),
+    ...lostScore(row, replay),
     place: numberOr(row.place),
     weight: numberOr(row.weight),
     weighted: numberOr(row.weighted),
@@ -199,9 +200,11 @@ function detail(row: Row, scan: SavedScan | null, page: Page, files: Map<number,
   };
   if (page.potential) {
     const top = Array.isArray(potential.rows) ? potential.rows.slice(0, TOP_ROWS) : [];
-    body.potential_top = top.flatMap((value) => {
+    const matches = scan ? topMatches(scan) : [];
+    body.potential_top = top.flatMap((value, at) => {
       const entry = rowOf(value);
-      return entry ? [potentialRow(entry)] : [];
+      const index = matches[at] ?? null;
+      return entry ? [potentialRow(entry, index === null ? null : (files.get(index) ?? null))] : [];
     });
   }
   return body;
@@ -257,11 +260,11 @@ async function shown(env: Env, found: Row | null, page: Page, latest: boolean): 
     }
   }
   const asked = [
-    ...(page.limit > 0 ? [env.DB.prepare("SELECT row, sha256 FROM submission_replays WHERE submission_id = ?").bind(row.id)] : []),
+    ...(page.limit > 0 || page.potential ? [env.DB.prepare("SELECT row, sha256 FROM submission_replays WHERE submission_id = ?").bind(row.id)] : []),
     ...(latest ? [env.DB.prepare(`${HALL} SELECT place FROM hall WHERE osu_id = ?`).bind(row.osu_id)] : []),
   ];
   const answers = asked.length > 0 ? await env.DB.batch<Record<string, unknown>>(asked) : [];
-  const files = page.limit > 0 ? (answers[0].results as { row: number; sha256: string }[]) : [];
+  const files = page.limit > 0 || page.potential ? (answers[0].results as { row: number; sha256: string }[]) : [];
   const place = latest ? ((answers.at(-1)?.results[0] as { place: number } | undefined)?.place ?? null) : null;
   return json(detail(row, scan, page, new Map(files.map(({ row: index, sha256 }) => [index, sha256])), place));
 }

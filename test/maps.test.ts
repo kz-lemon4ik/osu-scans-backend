@@ -87,6 +87,26 @@ describe("maps", () => {
     expect(osu.calls).toHaveLength(0);
   });
 
+  it("answers each map with only the fields the program reads", async () => {
+    osu = osuKnowing(() => true);
+    const full = {
+      ...beatmap(2),
+      version: "Insane",
+      max_combo: 500,
+      count_circles: 300,
+      url: "https://osu.ppy.sh/beatmaps/2",
+      beatmapset: { id: 20, title: "Song", artist: "Artist", status: "ranked", ranked_date: "2015-01-01T00:00:00Z", covers: { cover: "https://assets.ppy.sh/c.jpg" } },
+    };
+    await env.DB.prepare("INSERT INTO maps (beatmap_id, md5, status, body, checked_at) VALUES (?, ?, ?, ?, ?)").bind(2, md5Of(2), "ranked", JSON.stringify(full), now()).run();
+    await env.DB.prepare("INSERT INTO maps (beatmap_id, md5, status, body, checked_at) VALUES (?, ?, ?, ?, ?)").bind(3, md5Of(3), "ranked", JSON.stringify(beatmap(3)), now()).run();
+    const { body } = await ask(1, [2, 3]);
+    const maps = (body.beatmaps as { id: number }[]).sort((a, b) => a.id - b.id);
+    expect(maps).toEqual([
+      { id: 2, beatmapset_id: 20, checksum: md5Of(2), status: "ranked", beatmapset: { status: "ranked", ranked_date: "2015-01-01T00:00:00Z" } },
+      { id: 3, beatmapset_id: 30, checksum: md5Of(3), status: "ranked" },
+    ]);
+  });
+
   it("answers a few new maps in the same request when nobody else waits", async () => {
     osu = osuKnowing(() => true);
     const first = await ask(1, range(1, 120), [md5Of(500)]);

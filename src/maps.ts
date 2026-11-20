@@ -1,3 +1,5 @@
+import { fieldsOf } from "./facts";
+
 export const MAX_IDS = 500;
 export const MAX_MD5S = 200;
 export const MAX_BODY = 64 * 1024;
@@ -172,8 +174,28 @@ export async function lookUp(db: D1Database, request: MapsRequest, nowS: number)
   return lookup;
 }
 
+export function slim(body: string): string {
+  let map: ReturnType<typeof fieldsOf>;
+  try {
+    map = fieldsOf(JSON.parse(body));
+  } catch {
+    return body;
+  }
+  if (!map) {
+    return body;
+  }
+  const set = fieldsOf(map.beatmapset);
+  return JSON.stringify({
+    id: map.id,
+    beatmapset_id: map.beatmapset_id,
+    checksum: map.checksum,
+    status: map.status,
+    ...(set && typeof set.status === "string" ? { beatmapset: { status: set.status, ranked_date: set.ranked_date } } : {}),
+  });
+}
+
 export function mapsBody(lookup: Lookup, retryAfter: number | null): string {
-  return `{"beatmaps":[${lookup.bodies.join(",")}],"missing_ids":${JSON.stringify(lookup.missingIds)},"missing_md5s":${JSON.stringify(
+  return `{"beatmaps":[${lookup.bodies.map(slim).join(",")}],"missing_ids":${JSON.stringify(lookup.missingIds)},"missing_md5s":${JSON.stringify(
     lookup.missingMd5s,
   )},"pending_ids":${JSON.stringify(lookup.pendingIds)},"pending_md5s":${JSON.stringify(lookup.pendingMd5s)},"retry_after":${JSON.stringify(retryAfter)}}`;
 }

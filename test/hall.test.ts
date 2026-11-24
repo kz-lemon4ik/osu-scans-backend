@@ -149,6 +149,7 @@ describe("hall of fame", () => {
           replay: null,
           pp: 202,
           kept_pp: 150,
+          counted_pp: null,
           score: 900_000,
           kept_score: 950_000,
           beatmap_id: 2,
@@ -187,6 +188,18 @@ describe("hall of fame", () => {
     expect(body.summary_stats).toMatchObject({ average_gap: (51 + 150 + 53) / 3, biggest_gap: 150, oldest_played: new Date(1_600_000_000 * 1000).toISOString() });
     const badge = await (await SELF.fetch("https://api.test/api/submissions/7?limit=0")).json<{ summary_stats: Record<string, unknown> }>();
     expect(badge.summary_stats).toMatchObject({ average_gap: null, biggest_gap: null, oldest_played: null });
+  });
+
+  it("sums up the gaps against what osu! counts now when the scan says it", async () => {
+    await account(8, "Counted");
+    await scanFor(8, scanOf(8, { lost: [{ ...lostRow(1), counted_pp: 181 }, { ...lostRow(2), pp: 300 }], lost_total: 2, lost_ranked: 2 }));
+    const body = await (await SELF.fetch("https://api.test/api/submissions/8")).json<{ summary_stats: Record<string, unknown> }>();
+    expect(body.summary_stats).toMatchObject({ average_gap: (20 + 150) / 2, biggest_gap: 150 });
+    const rows = (await (await SELF.fetch("https://api.test/api/submissions/8")).json<{ lost_scores: Record<string, unknown>[] }>()).lost_scores;
+    expect(rows.map((row) => [row.pp, row.kept_pp, row.counted_pp])).toEqual([
+      [201, 150, 181],
+      [300, 150, null],
+    ]);
   });
 
   it("opens a profile by id first, even when another player is named that number", async () => {

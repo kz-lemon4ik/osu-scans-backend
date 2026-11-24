@@ -128,6 +128,7 @@ export function lostScore(row: Record<string, unknown>, replay: string | null): 
     replay,
     pp: numberOr(row.pp),
     kept_pp: numberOr(row.kept_pp),
+    counted_pp: numberOr(row.counted_pp),
     score: numberOr(row.score),
     kept_score: numberOr(row.kept_score),
     beatmap_id: numberOr(row.beatmap_id),
@@ -160,8 +161,8 @@ function potentialRow(row: Record<string, unknown>, replay: string | null): Reco
 
 function gapOf(row: Record<string, unknown>): number {
   const pp = numberOr(row.pp);
-  const kept = numberOr(row.kept_pp);
-  return pp !== null && kept !== null ? pp - kept : Number.NEGATIVE_INFINITY;
+  const counted = numberOr(row.counted_pp) ?? numberOr(row.kept_pp);
+  return pp !== null && counted !== null ? pp - counted : Number.NEGATIVE_INFINITY;
 }
 
 function sums(rows: Record<string, unknown>[]): { average_gap: number | null; biggest_gap: number | null; oldest_played: string | null } {

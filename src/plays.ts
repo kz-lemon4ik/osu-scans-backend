@@ -8,7 +8,7 @@ const PER_PLAYER = 5;
 const FILLS_PER_TICK = 5;
 const PAGE = 50;
 const MAX_PAGE = 100;
-const KEPT = ["pp", "kept_pp", "score", "kept_score", "beatmap_id", "beatmapset_id", "artist", "title", "creator", "version", "mods", "accuracy", "hits", "grade", "status", "unix_time"];
+const KEPT = ["pp", "kept_pp", "counted_pp", "score", "kept_score", "beatmap_id", "beatmapset_id", "artist", "title", "creator", "version", "mods", "accuracy", "hits", "grade", "status", "unix_time"];
 
 export interface Play {
   row: number;
@@ -33,11 +33,15 @@ export function playsOf(scan: SavedScan): Play[] {
   const plays: Play[] = [];
   const add = (index: number, place: number) => {
     const row = lost[index];
-    if (!row || !finite(row.pp) || !finite(row.kept_pp) || row.pp <= row.kept_pp) {
+    if (!row || !finite(row.pp) || !finite(row.kept_pp)) {
+      return;
+    }
+    const counted = finite(row.counted_pp) ? row.counted_pp : row.kept_pp;
+    if (row.pp <= counted) {
       return;
     }
     taken.add(index);
-    plays.push({ row: index, place, gap: row.pp - row.kept_pp, play: Object.fromEntries(KEPT.filter((key) => key in row).map((key) => [key, row[key]])) });
+    plays.push({ row: index, place, gap: row.pp - counted, play: Object.fromEntries(KEPT.filter((key) => key in row).map((key) => [key, row[key]])) });
   };
   topMatches(scan).forEach((index, at) => {
     const place = entries[at]?.place;

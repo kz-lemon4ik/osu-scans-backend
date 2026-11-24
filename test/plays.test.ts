@@ -50,6 +50,19 @@ describe("lost plays across players", () => {
     expect(plays[0].play).not.toHaveProperty("beatmap_md5");
   });
 
+  it("measures each loss against what osu! counts on the map now when the program sends it", () => {
+    const later = { ...lost(1, 356, 240), counted_pp: 320 };
+    const recovered = { ...lost(2, 300, 250), counted_pp: 300 };
+    const older = lost(3, 280, 230);
+    const scan = scanWith(1, [later, recovered, older]) as unknown as SavedScan;
+    const plays = playsOf(scan);
+    expect(plays.map((play) => [play.row, play.gap])).toEqual([
+      [0, 36],
+      [2, 50],
+    ]);
+    expect(plays[0].play).toMatchObject({ pp: 356, kept_pp: 240, counted_pp: 320 });
+  });
+
   it("adds lost plays on loved maps from outside the Potential Top and leaves unranked ones out", async () => {
     const rows = [lost(1, 300, 250), { ...lost(2, 280, 200), status: "loved" }, { ...lost(3, 270, 100), status: "graveyard" }, { ...lost(4, 260, 270), status: "loved" }];
     const scan = scanOf(6, {

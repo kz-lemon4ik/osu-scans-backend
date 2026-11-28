@@ -2,7 +2,7 @@ import { SELF, env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { admin } from "../src/admin";
 import { createSession, saveAccount } from "../src/auth";
-import { bearer, relay, scanOf } from "./helpers";
+import { bearer, relay, scanOf, webpPicture } from "./helpers";
 
 const ADMIN = 9901;
 const SITE = "https://site.test";
@@ -170,6 +170,37 @@ describe("admin panel", () => {
     expect(body.rows[2]).toMatchObject({ osu_id: 12, created_at: nowS() - 3 * 86_400, seen_at: nowS() - 2 * 86_400 });
     const stranger = await SELF.fetch("https://api.test/api/admin/accounts", { headers: { cookie: await cookie(5) } });
     expect(stranger.status).toBe(404);
+  });
+
+  it("removes a player's pictures and stops new ones until the block is lifted", async () => {
+    const session = await cookie(ADMIN);
+    await saveAccount(env.DB, { id: 21, username: "Pictured", previous_usernames: [] }, nowS());
+    const player = await bearer(21);
+    const upload = () => SELF.fetch("https://api.test/api/v1/images/badge", { method: "PUT", headers: player, body: webpPicture(100, 100) });
+    const pictures = async () => (await (await SELF.fetch("https://api.test/api/v1/images/21")).json<{ images: unknown[] }>()).images.length;
+    const act = (action: string, headers: Record<string, string> = { cookie: session, origin: SITE }) =>
+      SELF.fetch(`https://api.test/api/admin/pictures/21/${action}`, { method: "POST", headers });
+    expect((await upload()).status).toBe(200);
+    expect((await act("block", { cookie: session, origin: "https://elsewhere.test" })).status).toBe(403);
+    expect((await act("block", { cookie: await cookie(5), origin: SITE })).status).toBe(404);
+    expect(await pictures()).toBe(1);
+    expect(await (await act("block")).json()).toEqual({ osu_id: 21, blocked: true, removed: 1 });
+    expect(await pictures()).toBe(0);
+    const refused = await upload();
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toEqual({ error: "pictures_blocked" });
+    const listed = await (await SELF.fetch("https://api.test/api/admin/accounts", { headers: { cookie: session } })).json<{ rows: Record<string, unknown>[] }>();
+    expect(listed.rows.find((row) => row.osu_id === 21)).toMatchObject({ pictures: 0, pictures_blocked: true });
+    expect(await (await act("unblock")).json()).toEqual({ osu_id: 21, blocked: false });
+    expect((await upload()).status).toBe(200);
+    expect(await (await act("remove")).json()).toEqual({ osu_id: 21, removed: 1 });
+    expect(await pictures()).toBe(0);
+    const log = await (await SELF.fetch("https://api.test/api/admin/log", { headers: { cookie: session } })).json<{ action: string; detail: string }[]>();
+    expect(log.slice(0, 3).map((entry) => [entry.action, entry.detail])).toEqual([
+      ["pictures_remove", "player 21, 1 removed"],
+      ["pictures_unblock", "player 21"],
+      ["pictures_block", "player 21, 1 removed"],
+    ]);
   });
 
   it("sends no test notice without the site's origin or for another player", async () => {

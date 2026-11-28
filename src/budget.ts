@@ -102,7 +102,7 @@ async function claimAlerts(env: Env, nowS: number, paused: boolean): Promise<Cla
     due.push(["budget80", `Lost Scores: это 80% бюджета ${budget} $; на ${budget} $ загрузка реплеев встанет на паузу.`]);
   }
   if (paused) {
-    due.push(["paused", `Lost Scores: реплеи упёрлись в бюджет ${budget} $ в месяц, новые загрузки на паузе; программа держит их в очереди.`]);
+    due.push(["paused", `Lost Scores: хранилище упёрлось в бюджет ${budget} $ в месяц, новые загрузки реплеев и картинок на паузе; программа держит реплеи в очереди.`]);
   }
   const fresh = due.filter(([key]) => !usage.alerted.includes(key));
   if (fresh.length === 0) {

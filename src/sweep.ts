@@ -68,6 +68,7 @@ export async function sweep(env: Env, nowS: number): Promise<void> {
     results.map((result) => result.object_key),
   );
   await strays(env, "replays/", beforeS, (keys) => present(env, "SELECT object_key AS value FROM replays WHERE object_key IN", keys));
+  await strays(env, "images/", beforeS, (keys) => present(env, "SELECT object_key AS value FROM images WHERE object_key IN", keys));
   await strays(env, "submissions/", beforeS, async (keys) => {
     const ids = await present(
       env,

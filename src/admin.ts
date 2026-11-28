@@ -1,5 +1,6 @@
 import { settings, webSessionOf } from "./auth";
 import type { Env } from "./env";
+import { removePictures } from "./images";
 import { notify } from "./notify";
 import { forgetUnused } from "./replays";
 import { json } from "./submissions";
@@ -116,13 +117,26 @@ async function act(request: Request, env: Env, nowS: number, osuId: number, id: 
   return json({ id, removed: removed.results.length });
 }
 
+async function moderate(env: Env, nowS: number, osuId: number, player: number, action: string): Promise<Response> {
+  if (action === "unblock") {
+    await env.DB.batch([env.DB.prepare("DELETE FROM picture_blocks WHERE osu_id = ?").bind(player), note(env, nowS, osuId, "pictures_unblock", null, `player ${player}`)]);
+    return json({ osu_id: player, blocked: false });
+  }
+  if (action === "block") {
+    await env.DB.prepare("INSERT INTO picture_blocks (osu_id, at, by_id) VALUES (?, ?, ?) ON CONFLICT(osu_id) DO NOTHING").bind(player, nowS, osuId).run();
+  }
+  const removed = await removePictures(env, player);
+  await note(env, nowS, osuId, `pictures_${action}`, null, `player ${player}, ${removed} removed`).run();
+  return json(action === "block" ? { osu_id: player, blocked: true, removed } : { osu_id: player, removed });
+}
+
 async function accounts(env: Env, url: URL, nowS: number): Promise<Response> {
   const offset = Number(url.searchParams.get("offset") ?? "0");
   const { results } = await env.DB.prepare(
-    "SELECT a.osu_id, a.username, a.created_at, a.seen_at, (SELECT COUNT(*) FROM submissions s WHERE s.osu_id = a.osu_id) AS scans, (SELECT COUNT(*) FROM submissions s WHERE s.osu_id = a.osu_id AND s.visibility = 'public') AS published, EXISTS (SELECT 1 FROM sessions t WHERE t.osu_id = a.osu_id AND t.kind = 'app' AND t.expires_at > ?) AS app, EXISTS (SELECT 1 FROM sessions t WHERE t.osu_id = a.osu_id AND t.kind = 'web' AND t.expires_at > ?) AS web, COUNT(*) OVER () AS total FROM accounts a ORDER BY a.seen_at DESC, a.osu_id LIMIT ? OFFSET ?",
+    "SELECT a.osu_id, a.username, a.created_at, a.seen_at, (SELECT COUNT(*) FROM submissions s WHERE s.osu_id = a.osu_id) AS scans, (SELECT COUNT(*) FROM submissions s WHERE s.osu_id = a.osu_id AND s.visibility = 'public') AS published, EXISTS (SELECT 1 FROM sessions t WHERE t.osu_id = a.osu_id AND t.kind = 'app' AND t.expires_at > ?) AS app, EXISTS (SELECT 1 FROM sessions t WHERE t.osu_id = a.osu_id AND t.kind = 'web' AND t.expires_at > ?) AS web, (SELECT COUNT(*) FROM images i WHERE i.osu_id = a.osu_id) AS pictures, EXISTS (SELECT 1 FROM picture_blocks b WHERE b.osu_id = a.osu_id) AS pictures_blocked, COUNT(*) OVER () AS total FROM accounts a ORDER BY a.seen_at DESC, a.osu_id LIMIT ? OFFSET ?",
   )
     .bind(nowS, nowS, PAGE, Number.isInteger(offset) && offset >= 0 ? offset : 0)
-    .all<Record<string, unknown> & { total: number; app: number; web: number }>();
+    .all<Record<string, unknown> & { total: number; app: number; web: number; pictures_blocked: number }>();
   const summary = await env.DB.prepare(
     "SELECT COUNT(*) AS accounts, COALESCE(SUM(created_at >= ?), 0) AS new_day, COALESCE(SUM(seen_at >= ?), 0) AS seen_day FROM accounts",
   )
@@ -131,7 +145,7 @@ async function accounts(env: Env, url: URL, nowS: number): Promise<Response> {
   return json({
     summary,
     total: results[0]?.total ?? 0,
-    rows: results.map(({ total: _total, app, web, ...row }) => ({ ...row, app: app === 1, web: web === 1 })),
+    rows: results.map(({ total: _total, app, web, pictures_blocked, ...row }) => ({ ...row, app: app === 1, web: web === 1, pictures_blocked: pictures_blocked === 1 })),
   });
 }
 
@@ -155,6 +169,10 @@ export async function admin(request: Request, env: Env, nowS: number, path: stri
       const sent = await notify(env, "Lost Scores: тестовая тревога из админки. Раз ты это читаешь, тревоги с сервера доходят.");
       await note(env, nowS, osuId, "notify", null, sent ? "sent" : "failed").run();
       return json({ sent });
+    }
+    const pictures = path.match(/^pictures\/(\d{1,10})\/(remove|block|unblock)$/);
+    if (pictures) {
+      return moderate(env, nowS, osuId, Number(pictures[1]), pictures[2]);
     }
     const action = path.match(new RegExp(`^scans/(${ID})/(status|recheck|replays)$`));
     return action ? act(request, env, nowS, osuId, action[1], action[2]) : json({ error: "not_found" }, 404);

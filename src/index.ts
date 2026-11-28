@@ -5,6 +5,7 @@ import { MAX_BODY, lookUp, mapsBody, parseMapsRequest, readLimited } from "./map
 import { callback, logout, preflight, redeem, startAppLogin, startLogin, whoAmI } from "./login";
 import { reportStalled, runChecks } from "./checks";
 import { attach, serve } from "./replays";
+import { KINDS, type Kind, listPictures, putPicture, removeFromApp, removeFromSite, servePicture } from "./images";
 import { listOwn, ownOnSite, removeOwn, setVisibility, submit } from "./submissions";
 import { one, ownForSite, pageOf, player, table } from "./hall";
 import { fillPlays, plays } from "./plays";
@@ -128,17 +129,51 @@ async function runAll(...stages: (() => Promise<unknown>)[][]): Promise<void> {
   }
 }
 
+const KIND_GROUP = `(${KINDS.join("|")})`;
+const PICTURE_PATH = new RegExp(`^/i/(\\d{1,10})/${KIND_GROUP}-([0-9a-f]{12})\\.webp$`);
+const UPLOAD_PATH = new RegExp(`^/api/v1/images/${KIND_GROUP}$`);
+
 export default {
   async fetch(request, env, ctx): Promise<Response> {
     const url = new URL(request.url);
     const nowS = Math.floor(Date.now() / 1000);
     const file = url.pathname.match(/^\/api\/v1\/replays\/([0-9a-f]{64})$/);
+    const picture = url.pathname.match(PICTURE_PATH);
     const replays = env.REPLAYS_ORIGIN ? new URL(env.REPLAYS_ORIGIN) : null;
+    const showPicture = () =>
+      picture && (request.method === "GET" || request.method === "HEAD")
+        ? servePicture(env, Number(picture[1]), picture[2], picture[3], url.searchParams.has("download"), request.method === "HEAD")
+        : json({ error: "not_found" }, 404);
     if (replays && url.host === replays.host) {
+      if (picture) {
+        return showPicture();
+      }
       return file && request.method === "GET" ? serve(env, file[1]) : json({ error: "not_found" }, 404);
     }
-    if (replays && file) {
-      return Response.redirect(`${replays.origin}${url.pathname}`, 301);
+    if (replays && (file || picture)) {
+      return Response.redirect(`${replays.origin}${url.pathname}${url.search}`, 301);
+    }
+    if (picture) {
+      return showPicture();
+    }
+    const upload = url.pathname.match(UPLOAD_PATH);
+    if (upload) {
+      return request.method === "PUT"
+        ? putPicture(request, env, nowS, upload[1] as Kind, ctx)
+        : json({ error: "method_not_allowed" }, 405, { allow: "PUT" });
+    }
+    const gallery = url.pathname.match(/^\/api\/v1\/images\/(\d{1,10})$/);
+    if (gallery) {
+      return request.method === "GET" ? listPictures(env, request, Number(gallery[1])) : json({ error: "method_not_allowed" }, 405, { allow: "GET" });
+    }
+    if (url.pathname === "/api/v1/images") {
+      return request.method === "DELETE" ? removeFromApp(request, env, nowS) : json({ error: "method_not_allowed" }, 405, { allow: "DELETE" });
+    }
+    if (url.pathname === "/api/user/images") {
+      return request.method === "DELETE" ? removeFromSite(request, env, nowS) : json({ error: "method_not_allowed" }, 405, { allow: "DELETE" });
+    }
+    if (url.pathname.startsWith("/api/v1/images/")) {
+      return json({ error: "not_found" }, 404);
     }
     if (url.pathname.startsWith("/api/admin/")) {
       return admin(request, env, nowS, url.pathname.slice("/api/admin/".length), url);

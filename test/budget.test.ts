@@ -149,6 +149,17 @@ describe("the replay budget", () => {
     expect(run.texts).toHaveLength(3);
   });
 
+  it("the pause notice says both replay and picture uploads wait", async () => {
+    const run = relay();
+    await stored(400e9);
+    const ctx = createExecutionContext();
+    await warn(run.env, nowS(), ctx, true);
+    await waitOnExecutionContext(ctx);
+    const pause = run.texts.find((text) => text.includes("на паузе"));
+    expect(pause).toBeDefined();
+    expect(pause).toContain("картинок");
+  });
+
   it("an alert the relay did not take is sent again later", async () => {
     await stored(10.5e9);
     const down = relay(false);

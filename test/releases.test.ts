@@ -30,6 +30,20 @@ describe("release mirror", () => {
     expect(head.headers.get("content-length")).toBe("16");
   });
 
+  it("serves every format of the map table for a day at a time", async () => {
+    for (const name of ["osu-maps-v1.bin", "osu-maps-v12.bin"]) {
+      await env.RELEASES.put(`maps/${name}`, BYTES, { httpMetadata: { contentType: "application/octet-stream" } });
+      const table = await SELF.fetch(`https://api.test/dl/maps/${name}`);
+      expect(table.status, name).toBe(200);
+      expect(table.headers.get("cache-control")).toBe("public, max-age=86400");
+      expect(new Uint8Array(await table.arrayBuffer())).toEqual(BYTES);
+    }
+    for (const name of ["other.bin", "osu-maps.bin", "osu-maps-v.bin", "osu-maps-v1.bin.bak", "osu-maps-v1234.bin"]) {
+      await env.RELEASES.put(`maps/${name}`, BYTES);
+      expect((await SELF.fetch(`https://api.test/dl/maps/${name}`)).status, name).toBe(404);
+    }
+  });
+
   it("refuses odd paths, missing files and writes", async () => {
     await env.RELEASES.put("secret.txt", "no");
     for (const path of ["secret.txt", "v1.2.3/../secret.txt", "v1.2.3/sub/file", "../latest.json", "v1.2/x.exe", "v1.2.3/.hidden"]) {

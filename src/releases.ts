@@ -1,13 +1,15 @@
 import type { Env } from "./env";
 
 const LATEST = "latest.json";
+const MAP_TABLE = /^maps\/osu-maps-v\d{1,3}\.bin$/;
 const FILE = /^v\d{1,4}\.\d{1,4}\.\d{1,4}(?:-[0-9A-Za-z.]{1,32})?\/[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
 export async function release(request: Request, env: Env, path: string): Promise<Response> {
   if (request.method !== "GET" && request.method !== "HEAD") {
     return new Response(null, { status: 405, headers: { allow: "GET, HEAD" } });
   }
-  const key = path === LATEST || FILE.test(path) ? path : null;
+  const table = MAP_TABLE.test(path);
+  const key = path === LATEST || table || FILE.test(path) ? path : null;
   if (!key) {
     return new Response("not found", { status: 404 });
   }
@@ -19,7 +21,10 @@ export async function release(request: Request, env: Env, path: string): Promise
   object.writeHttpMetadata(headers);
   headers.set("etag", object.httpEtag);
   headers.set("accept-ranges", "bytes");
-  headers.set("cache-control", key === LATEST ? "public, max-age=300" : "public, max-age=31536000, immutable");
+  headers.set(
+    "cache-control",
+    key === LATEST ? "public, max-age=300" : table ? "public, max-age=86400" : "public, max-age=31536000, immutable",
+  );
   headers.set("x-content-type-options", "nosniff");
   if (key !== LATEST) {
     headers.set("content-disposition", `attachment; filename="${key.slice(key.indexOf("/") + 1)}"`);

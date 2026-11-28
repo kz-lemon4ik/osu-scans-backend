@@ -63,6 +63,20 @@ describe("lost plays across players", () => {
     expect(plays[0].play).toMatchObject({ pp: 356, kept_pp: 240, counted_pp: 320 });
   });
 
+  it("never measures a loss against less than the scan's own online top counts on the map", () => {
+    const lowered = { ...lost(1, 356, 0), counted_pp: 0 };
+    const honest = { ...lost(2, 300, 250), counted_pp: 250 };
+    const scan = scanWith(1, [lowered, honest]);
+    (scan.potential as { online: unknown[] }).online = [
+      { place: 1, pp: 320, weight: 1, weighted: 320, beatmap_id: 1 },
+      { place: 2, pp: 250, weight: 0.95, weighted: 237.5, beatmap_id: 2 },
+    ];
+    expect(playsOf(scan as unknown as SavedScan).map((play) => [play.row, play.gap])).toEqual([
+      [0, 36],
+      [1, 50],
+    ]);
+  });
+
   it("adds lost plays on loved maps from outside the Potential Top and leaves unranked ones out", async () => {
     const rows = [lost(1, 300, 250), { ...lost(2, 280, 200), status: "loved" }, { ...lost(3, 270, 100), status: "graveyard" }, { ...lost(4, 260, 270), status: "loved" }];
     const scan = scanOf(6, {
@@ -164,6 +178,24 @@ describe("hall of copium pages", () => {
 });
 
 describe("the plays migration", () => {
+  it("measures the plays of every public scan again against what osu! counts on the map now", async () => {
+    const rows = [{ ...lost(51, 300, 250), counted_pp: 290 }];
+    const id = await publish(7, scanOf(7, { lost: rows, lost_total: 1, lost_ranked: 1, potential: { current_pp: 1000, potential_pp: 1050, global_rank: 500, lost_in_top: 1, rows: [top(rows[0], 1)], online: [] } }));
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO lost_plays (submission_id, row, osu_id, place, gap, play) VALUES (?, 0, 7, 1, 50, ?)").bind(id, JSON.stringify(rows[0])),
+      env.DB.prepare("UPDATE submissions SET plays_at = ? WHERE id = ?").bind(nowS(), id),
+    ]);
+    const migration = env.TEST_MIGRATIONS.find((entry) => entry.name.startsWith("0028"));
+    expect(migration).toBeDefined();
+    for (const query of migration?.queries ?? []) {
+      await env.DB.prepare(query).run();
+    }
+    await fillPlays(env, nowS());
+    const gap = await env.DB.prepare("SELECT gap FROM lost_plays WHERE submission_id = ?").bind(id).first<{ gap: number }>();
+    expect(gap?.gap).toBe(10);
+  });
+
+
   it("makes every public scan fill its plays again, so loved plays join the list", async () => {
     const rows = [lost(51, 300, 250), { ...lost(52, 280, 200), status: "loved" }];
     const id = await publish(7, scanOf(7, { lost: rows, lost_total: 2, lost_ranked: 1, potential: { current_pp: 1000, potential_pp: 1050, global_rank: 500, lost_in_top: 1, rows: [top(rows[0], 1)], online: [] } }));

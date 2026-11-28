@@ -1,3 +1,4 @@
+import { onlinePp, withOnline } from "./counted";
 import type { Env } from "./env";
 import { lostScore } from "./hall";
 import { topMatches } from "./matches";
@@ -26,7 +27,8 @@ function finite(value: unknown): value is number {
 }
 
 export function playsOf(scan: SavedScan): Play[] {
-  const lost = Array.isArray(scan.lost) ? scan.lost.map(objectOf) : [];
+  const online = onlinePp(scan);
+  const lost = Array.isArray(scan.lost) ? scan.lost.map(objectOf).map((row) => row && withOnline(row, online)) : [];
   const top = objectOf(scan.potential)?.rows;
   const entries = Array.isArray(top) ? top.slice(0, TOP_ROWS).map(objectOf) : [];
   const taken = new Set<number>();

@@ -9,6 +9,8 @@ import { bearer, fakeOsu, lostRow, publish, scanOf } from "./helpers";
 
 const nowS = () => Math.floor(Date.now() / 1000);
 const MADE = Math.floor(Date.now() / 1000) - 7200;
+const SCORED = MADE + 3600;
+const SCORED_AT = new Date(SCORED * 1000).toISOString();
 
 function scanWith(osuId: number, ids: number[], made = MADE, extra: { loved?: number[]; online?: [number, number][] } = {}) {
   const lost = [...ids.map((id) => lostRow(id)), ...(extra.loved ?? []).map((id) => ({ ...lostRow(id), status: "loved" }))];
@@ -221,7 +223,7 @@ function onlineScore(overrides: Record<string, unknown>) {
     mods: [{ acronym: "HD" }, { acronym: "DT" }],
     statistics: { great: 500, ok: 8, meh: 1, miss: 0 },
     passed: true,
-    ended_at: "2026-11-25T12:00:00Z",
+    ended_at: SCORED_AT,
     legacy_score_id: 3_000_000_001,
     legacy_total_score: 950_000,
     legacy_perfect: false,
@@ -245,7 +247,7 @@ function answered(url: URL): Response | undefined {
 }
 
 function recentScore(beatmapId: number) {
-  return { id: 4_100_000_000 + beatmapId, user_id: 7, beatmap_id: beatmapId, pp: 120, ended_at: "2026-11-25T12:00:00Z", beatmap: { id: beatmapId } };
+  return { id: 4_100_000_000 + beatmapId, user_id: 7, beatmap_id: beatmapId, pp: 120, ended_at: SCORED_AT, beatmap: { id: beatmapId } };
 }
 
 function mapCalls(osu: ReturnType<typeof fakeOsu>): string[] {
@@ -285,11 +287,11 @@ describe("checks with osu!", () => {
       osu.restore();
     }
     const row = await stateOf(7, 1);
-    expect(row).toMatchObject({ state: "fixed", fixed_at: 1_795_608_000 });
+    expect(row).toMatchObject({ state: "fixed", fixed_at: SCORED });
     expect(JSON.parse(row?.fix ?? "null")).toMatchObject({ pp: 210, lazer: true, fc: false, ss: false });
     const medals = (await env.DB.prepare("SELECT medal, at FROM medals WHERE osu_id = 7 ORDER BY medal").all<{ medal: string; at: number }>()).results;
     expect(medals.map((medal) => medal.medal)).toEqual(["all", "biggest", "first", "five", "half", "oldest", "ppHalf", "ppQuarter", "ppThreeQuarters", "quarter", "threeQuarters"]);
-    expect(new Set(medals.map((medal) => medal.at))).toEqual(new Set([1_795_608_000]));
+    expect(new Set(medals.map((medal) => medal.at))).toEqual(new Set([SCORED]));
   });
 
   it("does not count a score set before the first scan and drops a play that left the scan", async () => {
@@ -553,9 +555,10 @@ describe("checks with osu!", () => {
 
   it("upgrades a fixed map when a later score adds FC and dates the medal by that score", async () => {
     await seed([{ osu_id: 7, beatmap_id: 1, checked_at: nowS() - 3600 }]);
-    const stored = { pp: 210, ended_at: 1_795_608_000, grade: "S", accuracy: 98.5, mods: ["HD", "DT"], fc: false, ss: false, harder: false, lazer: true, fc_at: null, ss_at: null, harder_at: null };
-    await env.DB.prepare("UPDATE fix_list SET state = 'fixed', fixed_at = ?, fix = ? WHERE osu_id = 7").bind(1_795_608_000, JSON.stringify(stored)).run();
-    const later = onlineScore({ id: 4_000_000_002, pp: 215, ended_at: "2026-11-26T12:00:00Z", is_perfect_combo: true, legacy_score_id: null });
+    const stored = { pp: 210, ended_at: SCORED, grade: "S", accuracy: 98.5, mods: ["HD", "DT"], fc: false, ss: false, harder: false, lazer: true, fc_at: null, ss_at: null, harder_at: null };
+    await env.DB.prepare("UPDATE fix_list SET state = 'fixed', fixed_at = ?, fix = ? WHERE osu_id = 7").bind(SCORED, JSON.stringify(stored)).run();
+    const laterAt = SCORED + 1800;
+    const later = onlineScore({ id: 4_000_000_002, pp: 215, ended_at: new Date(laterAt * 1000).toISOString(), is_perfect_combo: true, legacy_score_id: null });
     const osu = fakeOsu((url) => {
       if (url.pathname === "/api/v2/users/7/scores/recent") {
         return Response.json([recentScore(1)]);
@@ -569,10 +572,10 @@ describe("checks with osu!", () => {
       osu.restore();
     }
     const row = await stateOf(7, 1);
-    expect(row).toMatchObject({ state: "fixed", fixed_at: 1_795_608_000 });
-    expect(JSON.parse(row?.fix ?? "null")).toEqual({ ...stored, fc: true, fc_at: 1_795_694_400 });
+    expect(row).toMatchObject({ state: "fixed", fixed_at: SCORED });
+    expect(JSON.parse(row?.fix ?? "null")).toEqual({ ...stored, fc: true, fc_at: laterAt });
     const fc = await env.DB.prepare("SELECT at FROM medals WHERE osu_id = 7 AND medal = 'fc'").first<{ at: number }>();
-    expect(fc?.at).toBe(1_795_694_400);
+    expect(fc?.at).toBe(laterAt);
   });
 
   it("does not ask osu! about players without a listed public scan", async () => {
@@ -732,7 +735,7 @@ describe("the progress page", () => {
     } finally {
       osu.restore();
     }
-    expect(await stateOf(7, 1)).toMatchObject({ state: "fixed", fixed_at: 1_795_608_000 });
+    expect(await stateOf(7, 1)).toMatchObject({ state: "fixed", fixed_at: SCORED });
   });
 });
 

@@ -6,17 +6,14 @@ import { readLimited } from "./maps";
 import { countPut, warn } from "./budget";
 import { forgetUnused } from "./replays";
 import { keyOf } from "./scans";
+import { historyOf } from "./timeline";
+import { DAY_S, MAX_ID, MAX_PP, MAX_TEXT, MODS, amount, dated, objectOf, whole } from "./values";
 
-const MAX_BODY = 2 * 1024 * 1024;
+const MAX_BODY = 4 * 1024 * 1024;
 const HOUR_S = 3600;
 const PER_HOUR = 5;
-const DAY_S = 86_400;
 const MAX_ROWS = 20_000;
 const ID_BYTES = 16;
-const OSU_START_S = 1_167_609_600;
-const MAX_ID = 4_294_967_295;
-const MAX_PP = 1_000_000;
-const MAX_TEXT = 512;
 const PP_SLACK = 0.001;
 const ROW_TEXTS = ["mods", "grade", "status", "artist", "title", "version", "creator"];
 const HIT_COUNTS = ["n300", "n100", "n50", "misses"];
@@ -24,8 +21,11 @@ const ROW_WHOLES = ["score", "kept_score", "max_combo"];
 const MD5 = /^[0-9a-f]{32}$/;
 export const GRADES = new Set(["XH", "X", "SH", "S", "A", "B", "C", "D"]);
 export const MAP_STATUSES = new Set(["ranked", "approved", "qualified", "loved", "pending", "wip", "graveyard", "unknown"]);
-export const MODS = /^(?:[A-Z][A-Z0-9])*$/;
+export { MODS } from "./values";
 export const TOP_ROWS = 200;
+const EXTRAS = new Set(["loved", "unranked", "practice"]);
+const MAX_EXTRAS = 20_000;
+const ONLINE_TEXTS = ["artist", "title", "version", "creator"];
 
 export interface Potential {
   current_pp: number;
@@ -42,6 +42,7 @@ export interface SavedScan {
   lost_total: number;
   lost_ranked: number;
   potential?: Potential | null;
+  timeline?: unknown;
 }
 
 interface Sent {
@@ -87,24 +88,8 @@ export function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 }
 
-function whole(value: unknown, max = Number.MAX_SAFE_INTEGER): value is number {
-  return Number.isInteger(value) && (value as number) >= 0 && (value as number) <= max;
-}
-
-function amount(value: unknown, max = MAX_PP): value is number {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= max;
-}
-
-function dated(value: unknown, nowS: number): value is number {
-  return Number.isInteger(value) && (value as number) >= OSU_START_S && (value as number) <= nowS + DAY_S;
-}
-
 function label(value: unknown): value is string {
   return typeof value === "string" && value.length > 0 && value.length <= 32;
-}
-
-function objectOf(value: unknown): Record<string, unknown> | null {
-  return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
 }
 
 function optionalId(value: unknown): boolean {
@@ -129,17 +114,19 @@ function rowOk(value: unknown, nowS: number): boolean {
     ROW_WHOLES.every((key) => whole(row[key], MAX_ID)) &&
     typeof row.beatmap_md5 === "string" &&
     MD5.test(row.beatmap_md5) &&
-    HIT_COUNTS.every((key) => whole(hits[key], MAX_ID))
+    HIT_COUNTS.every((key) => whole(hits[key], MAX_ID)) &&
+    optionalAmount(row.kept_pp, MAX_PP) &&
+    optionalAmount(row.counted_pp, MAX_PP)
   );
 }
 
-function potentialRowOk(value: unknown, nowS: number): boolean {
+function potentialRowOk(value: unknown, nowS: number, places = TOP_ROWS): boolean {
   const row = objectOf(value);
   const hits = objectOf(row?.hits);
   return (
     row !== null &&
     hits !== null &&
-    whole(row.place, TOP_ROWS) &&
+    whole(row.place, places) &&
     row.place >= 1 &&
     amount(row.pp) &&
     amount(row.weighted) &&
@@ -156,6 +143,29 @@ function potentialRowOk(value: unknown, nowS: number): boolean {
     MODS.test(row.mods as string) &&
     whole(row.score, MAX_ID) &&
     HIT_COUNTS.every((key) => whole(hits[key], MAX_ID))
+  );
+}
+
+function extraRowOk(value: unknown, nowS: number): boolean {
+  return potentialRowOk(value, nowS, MAX_EXTRAS) && EXTRAS.has(objectOf(value)?.extra as string);
+}
+
+export function extrasOk(value: unknown, nowS: number): value is Record<string, unknown>[] {
+  return Array.isArray(value) && value.length <= MAX_EXTRAS && value.every((row) => extraRowOk(row, nowS));
+}
+
+function onlineRowOk(value: unknown): boolean {
+  const row = objectOf(value);
+  return (
+    row !== null &&
+    whole(row.place, TOP_ROWS) &&
+    row.place >= 1 &&
+    amount(row.pp) &&
+    optionalId(row.beatmap_id) &&
+    optionalId(row.beatmapset_id) &&
+    (row.accuracy === undefined || amount(row.accuracy, 100)) &&
+    (row.mods === undefined || (typeof row.mods === "string" && MODS.test(row.mods))) &&
+    ONLINE_TEXTS.every((key) => row[key] === undefined || (typeof row[key] === "string" && (row[key] as string).length <= MAX_TEXT))
   );
 }
 
@@ -187,7 +197,7 @@ function potentialOf(value: unknown, nowS: number): Potential | null | undefined
   if (rows !== undefined && (!Array.isArray(rows) || rows.length > TOP_ROWS || !rows.every((row) => potentialRowOk(row, nowS)))) {
     return undefined;
   }
-  if (online !== undefined && (!Array.isArray(online) || online.length > TOP_ROWS)) {
+  if (online !== undefined && (!Array.isArray(online) || online.length > TOP_ROWS || !online.every(onlineRowOk))) {
     return undefined;
   }
   return fields as unknown as Potential;
@@ -218,6 +228,19 @@ function sentOf(text: string, nowS: number): Sent | null {
     potentialOf(fields.potential, nowS) === undefined
   ) {
     return null;
+  }
+  const history = historyOf(fields.timeline, nowS);
+  if (history) {
+    fields.timeline = history;
+  } else {
+    delete fields.timeline;
+  }
+  const potential = objectOf(fields.potential);
+  if (potential) {
+    delete potential.what_if;
+    if (potential.extras !== undefined && !extrasOk(potential.extras, nowS)) {
+      delete potential.extras;
+    }
   }
   return { app, formula, scan: fields as unknown as SavedScan };
 }

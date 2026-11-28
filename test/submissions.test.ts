@@ -134,7 +134,7 @@ describe("submissions", () => {
     const chunk = new TextEncoder().encode("x".repeat(64 * 1024));
     const stream = new ReadableStream({
       start(controller) {
-        for (let i = 0; i < 33; i++) {
+        for (let i = 0; i < 65; i++) {
           controller.enqueue(chunk);
         }
         controller.close();
@@ -148,6 +148,26 @@ describe("submissions", () => {
     } as RequestInit);
     expect(huge.status).toBe(400);
     expect(await rows()).toBe(0);
+  });
+
+  it("takes a scan of up to 4 MiB, such as one with thousands of uncounted plays", async () => {
+    const headers = await bearer(7);
+    const extra = { ...lostRow(1), place: 1, weight: 0, weighted: 0, lost: false, kept_pp: null, status: "graveyard", extra: "unranked" };
+    const extras = Array.from({ length: 6500 }, (_, index) => ({ ...extra, place: index + 1, beatmap_id: index + 1 }));
+    const body = sent(scanOf(7, { potential: { ...scanOf(7).potential, extras } }));
+    const size = new TextEncoder().encode(JSON.stringify(body)).length;
+    expect(size).toBeGreaterThan(2 * 1024 * 1024);
+    expect(size).toBeLessThan(4 * 1024 * 1024);
+    expect((await submit(headers, body)).status).toBe(201);
+  });
+
+  it("refuses online top rows with broken fields", async () => {
+    const headers = await bearer(7);
+    const row = { place: 1, pp: 190, weight: 1, weighted: 190, beatmap_id: 1 };
+    for (const online of [[{ ...row, place: 0 }], [{ ...row, pp: "190" }], [{ ...row, title: "x".repeat(5000) }], [{ ...row, mods: "hdhr" }], ["row"]]) {
+      const body = sent(scanOf(7, { potential: { ...scanOf(7).potential, online } }));
+      expect((await submit(headers, body)).status, JSON.stringify(online).slice(0, 60)).toBe(400);
+    }
   });
 
   it("needs a bearer session", async () => {
@@ -296,6 +316,12 @@ describe("submission safety", () => {
       { ...row, hits: { n100: 10, n50: 1, misses: 2 } },
       { ...row, beatmap_md5: "XYZ" },
       { ...row, beatmap_md5: "0".repeat(31) },
+      { ...row, kept_pp: -100_000 },
+      { ...row, kept_pp: "150" },
+      { ...row, kept_pp: 2e6 },
+      { ...row, counted_pp: -100_000 },
+      { ...row, counted_pp: "181" },
+      { ...row, counted_pp: 2e6 },
     ];
     for (const bad of broken) {
       const response = await submit(headers, sent(scanOf(7, { lost: [bad] })));
@@ -319,6 +345,12 @@ describe("submission safety", () => {
       expect(response.status, JSON.stringify(bad)).toBe(400);
     }
     expect(await rows()).toBe(0);
+  });
+
+  it("accepts plays whose kept and counted pp are missing, empty or plain amounts", async () => {
+    const lost = [{ ...lostRow(1), counted_pp: 181 }, { ...lostRow(2), kept_pp: null, counted_pp: null }, (({ kept_pp: _kept, ...row }) => row)(lostRow(3))];
+    const response = await submit(await bearer(7), sent(scanOf(7, { lost, lost_total: lost.length, lost_ranked: lost.length })));
+    expect(response.status).toBe(201);
   });
 
   it("accepts every osu! grade, map status and a play without mods", async () => {

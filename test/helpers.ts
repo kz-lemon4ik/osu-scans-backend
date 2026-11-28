@@ -147,3 +147,58 @@ export async function publish(osuId: number, scan: Record<string, unknown>, stat
   await env.DB.prepare("UPDATE submissions SET status = ? WHERE id = ?").bind(status, id).run();
   return id;
 }
+
+export function webpPicture(width: number, height: number): Uint8Array {
+  const bytes = new Uint8Array(64);
+  const view = new DataView(bytes.buffer);
+  const packed = (width - 1) | ((height - 1) << 14);
+  bytes.set(new TextEncoder().encode("RIFF"), 0);
+  view.setUint32(4, 56, true);
+  bytes.set(new TextEncoder().encode("WEBPVP8L"), 8);
+  view.setUint32(16, 44, true);
+  bytes.set([0x2f, packed & 0xff, (packed >>> 8) & 0xff, (packed >>> 16) & 0xff, (packed >>> 24) & 0xff], 20);
+  return bytes;
+}
+
+export function timelineOf(overrides: Record<string, unknown> = {}) {
+  const first = (milestone: number, time: number) => ({
+    milestone,
+    time,
+    then: milestone + 12.5,
+    now: milestone - 20,
+    deleted: false,
+    overweighted: false,
+    title: `Song ${milestone}`,
+    version: "Insane",
+    beatmap_id: milestone,
+    beatmapset_id: milestone * 10,
+  });
+  return {
+    made_at: 1_790_000_000,
+    first_play: 1_400_000_000,
+    systems: [
+      { start: 1_398_902_400, name: "ppv2", approximate: true },
+      { start: 1_549_324_800, name: "Angles and streams", approximate: false },
+    ],
+    points: [
+      { time: 1_400_000_000, kept: 120.5, all: 130, today: 118 },
+      { time: 1_549_324_800, kept: 900, all: 950.25, today: 905.5 },
+    ],
+    reworks: [{ system: 1, time: 1_549_324_800, before: 880, after: 900, moved: [{ title: "Song 300", version: "Insane", creator: "Mapper", before: 290, after: 318.5 }] }],
+    firsts_then: [first(100, 1_400_000_000), { ...first(200, 1_500_000_000), earlier: { time: 1_499_000_000, pp: 205, title: "Qualified", version: "Extra" }, from_profile: true }],
+    firsts_now: [{ ...first(100, 1_400_000_000), mods: "HDDT" }],
+    regains: [first(200, 1_560_000_000)],
+    stars: {
+      then: { pass: [{ ...first(3, 1_450_000_000), then: 3.21, now: 2.95 }], full_combo: [], perfect: [] },
+      now: { pass: [{ ...first(2, 1_450_000_000), then: 3.21, now: 2.95 }], full_combo: [], perfect: [] },
+    },
+    totals_then: [{ milestone: 1000, time: 1_600_000_000 }],
+    totals_now: [],
+    formulas: [1200, 1350.5],
+    playcounts: [
+      { time: 1_398_902_400, count: 12 },
+      { time: 1_401_580_800, count: 340 },
+    ],
+    ...overrides,
+  };
+}

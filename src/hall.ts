@@ -1,8 +1,10 @@
 import { sessionOf } from "./auth";
+import { onlinePp, withOnline } from "./counted";
 import type { Env } from "./env";
 import { topMatches } from "./matches";
 import { loadScan } from "./scans";
-import { GRADES, MODS, TOP_ROWS, json, keptNumbers, ownList, privately, type SavedScan } from "./submissions";
+import { GRADES, MODS, TOP_ROWS, extrasOk, json, keptNumbers, ownList, privately, type SavedScan } from "./submissions";
+import { historyOf } from "./timeline";
 
 const PAGE = 50;
 const MAX_PAGE = 100;
@@ -38,6 +40,7 @@ interface Page {
   offset: number;
   limit: number;
   potential: boolean;
+  extras: boolean;
   gap: boolean;
 }
 
@@ -73,17 +76,22 @@ function rowOf(value: unknown): Record<string, unknown> | null {
 }
 
 function rowsOf(scan: SavedScan): { row: Record<string, unknown>; index: number }[] {
+  const online = onlinePp(scan);
   const rows = Array.isArray(scan.lost) ? scan.lost.map((value, index) => ({ row: rowOf(value), index })) : [];
-  return rows.filter((entry): entry is { row: Record<string, unknown>; index: number } => entry.row !== null);
+  return rows
+    .filter((entry): entry is { row: Record<string, unknown>; index: number } => entry.row !== null)
+    .map(({ row, index }) => ({ row: withOnline(row, online), index }));
 }
 
 export function pageOf(url: URL): Page {
   const offset = Number(url.searchParams.get("offset") ?? "0");
   const limit = Number(url.searchParams.get("limit") ?? String(PAGE));
+  const wanted = new Set((url.searchParams.get("with") ?? "").split(","));
   return {
     offset: Number.isInteger(offset) && offset >= 0 ? offset : 0,
     limit: Number.isInteger(limit) && limit >= 0 ? Math.min(limit, MAX_PAGE) : PAGE,
-    potential: url.searchParams.get("with") === "potential",
+    potential: wanted.has("potential"),
+    extras: wanted.has("extras"),
     gap: url.searchParams.get("sort") === "gap",
   };
 }
@@ -166,7 +174,7 @@ function gapOf(row: Record<string, unknown>): number {
 }
 
 function sums(rows: Record<string, unknown>[]): { average_gap: number | null; biggest_gap: number | null; oldest_played: string | null } {
-  const gaps = rows.map(gapOf).filter((gap) => Number.isFinite(gap));
+  const gaps = rows.map(gapOf).filter((gap) => Number.isFinite(gap) && gap > 0);
   const times = rows.map((row) => numberOr(row.unix_time)).filter((time): time is number => time !== null);
   return {
     average_gap: gaps.length > 0 ? gaps.reduce((total, gap) => total + gap, 0) / gaps.length : null,
@@ -175,7 +183,16 @@ function sums(rows: Record<string, unknown>[]): { average_gap: number | null; bi
   };
 }
 
+function extraRow(row: Record<string, unknown>): Record<string, unknown> {
+  return { ...potentialRow(row, null), extra: typeof row.extra === "string" ? row.extra : null };
+}
+
+function onlineRow(row: Record<string, unknown>): Record<string, unknown> {
+  return { ...lostScore(row, null), status: "ranked", place: numberOr(row.place), weight: numberOr(row.weight), weighted: numberOr(row.weighted) };
+}
+
 function detail(row: Row, scan: SavedScan | null, page: Page, files: Map<number, string>, place: number | null): Record<string, unknown> {
+  const nowS = Math.floor(Date.now() / 1000);
   const listed = scan ? rowsOf(scan) : [];
   const shownRows = page.gap ? [...listed].sort((a, b) => gapOf(b.row) - gapOf(a.row) || a.index - b.index) : listed;
   const potential = rowOf(scan?.potential) ?? {};
@@ -200,13 +217,30 @@ function detail(row: Row, scan: SavedScan | null, page: Page, files: Map<number,
     potential_rank: row.potential_rank,
     include_all: row.include_all === null ? null : row.include_all === 1,
   };
+  if (scan && page.offset === 0) {
+    const extras = extrasOk(potential.extras, nowS) ? potential.extras : [];
+    if (page.extras) {
+      body.extras = extras.map(extraRow);
+    } else if (!page.potential) {
+      body.history = historyOf(scan.timeline, nowS);
+      body.extras_count = extras.length;
+    }
+  }
   if (page.potential) {
+    const online = Array.isArray(potential.online) ? potential.online.slice(0, TOP_ROWS) : [];
+    body.online_top = online.flatMap((value) => {
+      const entry = rowOf(value);
+      return entry ? [onlineRow(entry)] : [];
+    });
     const top = Array.isArray(potential.rows) ? potential.rows.slice(0, TOP_ROWS) : [];
     const matches = scan ? topMatches(scan) : [];
+    const byIndex = new Map(listed.map((item) => [item.index, item.row]));
     body.potential_top = top.flatMap((value, at) => {
       const entry = rowOf(value);
       const index = matches[at] ?? null;
-      return entry ? [potentialRow(entry, index === null ? null : (files.get(index) ?? null))] : [];
+      const counted = index === null ? undefined : byIndex.get(index)?.counted_pp;
+      const measured = entry && counted !== undefined ? { ...entry, counted_pp: counted } : entry;
+      return measured ? [potentialRow(measured, index === null ? null : (files.get(index) ?? null))] : [];
     });
   }
   return body;
@@ -276,7 +310,8 @@ export async function player(env: Env, identifier: string, page: Page, origin: s
   if (!row) {
     return json({ error: "not_found" }, 404);
   }
-  const key = new Request(`${origin}/api/submissions/~${row.id}?offset=${page.offset}&limit=${page.limit}${page.potential ? "&with=potential" : ""}${page.gap ? "&sort=gap" : ""}`);
+  const wanted = [page.potential ? "potential" : "", page.extras ? "extras" : ""].filter(Boolean).join(",");
+  const key = new Request(`${origin}/api/submissions/~${row.id}?offset=${page.offset}&limit=${page.limit}${wanted ? `&with=${wanted}` : ""}${page.gap ? "&sort=gap" : ""}`);
   const cached = await caches.default.match(key);
   if (cached) {
     return privately(cached);

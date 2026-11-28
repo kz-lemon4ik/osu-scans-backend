@@ -2,7 +2,7 @@ import { SELF, env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { createSession, saveAccount } from "../src/auth";
 import { keyOf } from "../src/scans";
-import { bearer, lostRow, scanOf } from "./helpers";
+import { bearer, lostRow, scanOf, timelineOf } from "./helpers";
 
 const nowS = () => Math.floor(Date.now() / 1000);
 
@@ -202,6 +202,108 @@ describe("hall of fame", () => {
     ]);
   });
 
+  it("leaves plays osu! now counts in full out of the gap figures", async () => {
+    await account(8, "Recovered");
+    await scanFor(8, scanOf(8, { lost: [{ ...lostRow(1), counted_pp: 250 }, { ...lostRow(2), pp: 300 }], lost_total: 2, lost_ranked: 2 }));
+    const partly = await (await SELF.fetch("https://api.test/api/submissions/8")).json<{ summary_stats: Record<string, unknown> }>();
+    expect(partly.summary_stats).toMatchObject({ average_gap: 150, biggest_gap: 150 });
+    await scanFor(8, scanOf(8, { made_at: 1_790_000_001, lost: [{ ...lostRow(1), counted_pp: 260 }, { ...lostRow(2), counted_pp: 310 }], lost_total: 2, lost_ranked: 2 }));
+    const recovered = await (await SELF.fetch("https://api.test/api/submissions/8")).json<{ summary_stats: Record<string, unknown> }>();
+    expect(recovered.summary_stats).toMatchObject({ average_gap: null, biggest_gap: null });
+  });
+
+  it("measures the gaps of a profile against its online top when it lists the map", async () => {
+    await account(8, "Counted");
+    const potential = { current_pp: 1000, potential_pp: 1050, global_rank: 500, lost_in_top: 0, rows: [], online: [{ place: 1, pp: 190, weight: 1, weighted: 190, beatmap_id: 1 }] };
+    await scanFor(8, scanOf(8, { lost: [{ ...lostRow(1), kept_pp: 0, counted_pp: 0 }, { ...lostRow(2), pp: 300 }], lost_total: 2, lost_ranked: 2, potential }));
+    const body = await (await SELF.fetch("https://api.test/api/submissions/8")).json<{ summary_stats: Record<string, unknown>; lost_scores: Record<string, unknown>[] }>();
+    expect(body.summary_stats).toMatchObject({ average_gap: (11 + 150) / 2, biggest_gap: 150 });
+    expect(body.lost_scores.map((row) => row.counted_pp)).toEqual([190, null]);
+  });
+
+  it("shows the milestones, reworks and every play osu! does not count of a published scan and nothing it does not know", async () => {
+    await account(8, "Historian");
+    const extra = { ...lostRow(5), place: 1, weight: 0, weighted: 0, pp: 230, lost: false, kept_pp: null, status: "loved", extra: "loved", secret: "x" };
+    const timeline = { ...timelineOf(), secret: "x" };
+    (timeline.points[0] as Record<string, unknown>).secret = "x";
+    const potential = { ...scanOf(8).potential, extras: [extra, { ...extra, place: 2, pp: 120, status: "graveyard", extra: "practice" }] };
+    await scanFor(8, scanOf(8, { timeline, potential }));
+    const body = await (await SELF.fetch("https://api.test/api/submissions/8")).json<Record<string, unknown>>();
+    expect(body.history).toEqual(timelineOf());
+    expect(body.extras_count).toBe(2);
+    expect(body).not.toHaveProperty("extras");
+    const listed = await (await SELF.fetch("https://api.test/api/submissions/8?with=potential,extras")).json<{ extras: Record<string, unknown>[] } & Record<string, unknown>>();
+    expect(listed.extras).toHaveLength(2);
+    expect(listed.extras[0]).toMatchObject({ place: 1, pp: 230, extra: "loved", title: "Title 5", status: "loved" });
+    expect(listed.extras[1]).toMatchObject({ place: 2, pp: 120, extra: "practice" });
+    expect(listed.extras[0]).not.toHaveProperty("secret");
+    expect(listed).not.toHaveProperty("history");
+    expect(listed).toHaveProperty("potential_top");
+    for (const query of ["?limit=0", "?offset=1", "?with=potential"]) {
+      const other = await (await SELF.fetch(`https://api.test/api/submissions/8${query}`)).json<Record<string, unknown>>();
+      expect(other, query).not.toHaveProperty("extras");
+      if (query !== "?limit=0") {
+        expect(other, query).not.toHaveProperty("history");
+      }
+    }
+  });
+
+  it("shows the history of an older program, which sent no milestones won back, as having none", async () => {
+    await account(8, "Older");
+    const { regains: _regains, stars: _stars, playcounts: _playcounts, ...older } = timelineOf();
+    older.points = older.points.map(({ today: _today, ...point }) => point) as typeof older.points;
+    await scanFor(8, scanOf(8, { timeline: older }));
+    const body = await (await SELF.fetch("https://api.test/api/submissions/8")).json<{ history: Record<string, unknown> | null }>();
+    expect(body.history).toEqual({ ...older, regains: [] });
+  });
+
+  it("keeps a scan whose history or uncounted plays are broken and leaves them out", async () => {
+    await account(9, "Broken");
+    const good = { ...lostRow(5), place: 1, weight: 0, weighted: 0, pp: 230, lost: false, kept_pp: null, status: "loved", extra: "loved" };
+    const broken = [
+      timelineOf({ points: [{ time: "soon", kept: 1, all: 1 }] }),
+      timelineOf({ points: [{ time: 1_400_000_000, kept: 1, all: 1, today: "x" }] }),
+      timelineOf({ playcounts: [{ time: 1_400_000_000, count: -1 }] }),
+      timelineOf({ playcounts: [{ time: 1_100_000_000, count: 5 }] }),
+      timelineOf({ playcounts: Array.from({ length: 700 }, (_, index) => ({ time: 1_400_000_000 + index, count: 1 })) }),
+      timelineOf({ formulas: [null] }),
+      timelineOf({ regains: [{ milestone: 300 }] }),
+      timelineOf({ firsts_now: [{ ...timelineOf().firsts_now[0], mods: "<script>" }] }),
+      timelineOf({ stars: { then: { pass: "x", full_combo: [], perfect: [] }, now: { pass: [], full_combo: [], perfect: [] } } }),
+      timelineOf({ firsts_then: Array.from({ length: 500 }, () => timelineOf().firsts_now[0]) }),
+      timelineOf({ reworks: [{ system: 7, time: 1_549_324_800, before: 1, after: 2 }] }),
+      timelineOf({ reworks: [{ system: 1, time: 1_549_324_800, before: 1, after: 2, moved: [{ title: "Song", version: "Insane", creator: "x".repeat(5000), before: 1, after: 2 }] }] }),
+      "history",
+    ];
+    const extras = [[{ ...good, extra: "everything" }], [good, { ...good, place: 2, pp: "a lot" }], [{ ...good, extra: null }], "plays"];
+    for (const [index, timeline] of broken.entries()) {
+      const potential = { ...scanOf(9).potential, extras: extras[index % extras.length] };
+      await scanFor(9, scanOf(9, { made_at: 1_790_000_000 + index, timeline, potential }));
+      const body = await (await SELF.fetch("https://api.test/api/submissions/9")).json<{ history: unknown; extras_count: number; lost_scores: unknown[] }>();
+      expect(body.history, JSON.stringify(timeline).slice(0, 80)).toBeNull();
+      expect(body.extras_count).toBe(0);
+      expect(body.lost_scores).toHaveLength(2);
+      const listed = await (await SELF.fetch("https://api.test/api/submissions/9?with=extras")).json<{ extras: unknown[] }>();
+      expect(listed.extras).toEqual([]);
+    }
+  });
+
+  it("lists the online top beside the potential top for counting any mix of plays", async () => {
+    await account(8, "Mixer");
+    const online = [
+      { ...lostRow(1), place: 1, pp: 190, weight: 1, weighted: 190, secret: "x" },
+      { place: 2, pp: 150, weight: 0.95, weighted: 142.5, beatmap_id: 2 },
+    ];
+    await scanFor(8, scanOf(8, { potential: { ...scanOf(8).potential, online } }));
+    const body = await (await SELF.fetch("https://api.test/api/submissions/8?with=potential")).json<{ online_top: Record<string, unknown>[] }>();
+    expect(body.online_top).toHaveLength(2);
+    expect(body.online_top[0]).toMatchObject({ place: 1, pp: 190, weight: 1, weighted: 190, title: "Title 1", status: "ranked" });
+    expect(body.online_top[0]).not.toHaveProperty("secret");
+    expect(body.online_top[1]).toMatchObject({ place: 2, pp: 150, beatmap_id: 2, title: null, status: "ranked" });
+    const plain = await (await SELF.fetch("https://api.test/api/submissions/8")).json<Record<string, unknown>>();
+    expect(plain).not.toHaveProperty("online_top");
+  });
+
   it("opens a profile by id first, even when another player is named that number", async () => {
     await account(7, "Synthetic");
     await account(8, "7");
@@ -301,6 +403,25 @@ describe("hall of fame", () => {
     await env.DB.prepare("UPDATE submissions SET potential_rank = 17120 WHERE id = ?").bind(id).run();
     const body = await (await SELF.fetch("https://api.test/api/submissions/Synthetic")).json<{ potential_rank: number | null }>();
     expect(body.potential_rank).toBe(17120);
+  });
+
+  it("measures a lost play the same way in the Lost tab and in the Potential Top", async () => {
+    await account(7, "Synthetic");
+    const lost = { ...lostRow(1), counted_pp: 181 };
+    const top = { ...lostRow(1), place: 1, weight: 1, weighted: 201, lost: true, kept_pp: 150 };
+    await scanFor(7, scanOf(7, { lost: [lost], lost_total: 1, lost_ranked: 1, potential: { ...scanOf(7).potential, rows: [top] } }));
+    const body = await (await SELF.fetch("https://api.test/api/submissions/7?with=potential")).json<{ lost_scores: Record<string, unknown>[]; potential_top: Record<string, unknown>[] }>();
+    expect(body.lost_scores[0].counted_pp).toBe(181);
+    expect(body.potential_top[0].counted_pp).toBe(181);
+  });
+
+  it("never says osu! counts less on a map than the play it kept", async () => {
+    await account(8, "Drift");
+    const potential = { ...scanOf(8).potential, online: [{ place: 1, pp: 240, weight: 1, weighted: 240, beatmap_id: 1 }] };
+    await scanFor(8, scanOf(8, { lost: [{ ...lostRow(1), pp: 300, kept_pp: 250, counted_pp: 250 }], lost_total: 1, lost_ranked: 1, potential }));
+    const body = await (await SELF.fetch("https://api.test/api/submissions/8")).json<{ lost_scores: Record<string, unknown>[]; summary_stats: Record<string, unknown> }>();
+    expect(body.lost_scores[0].counted_pp).toBe(250);
+    expect(body.summary_stats).toMatchObject({ biggest_gap: 50 });
   });
 
   it("adds the Potential Top only when asked, capped and with grades and mods it can show", async () => {

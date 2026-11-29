@@ -13,6 +13,7 @@ import { checkProgress, progressPage, trackProgress } from "./fixes";
 import { release } from "./releases";
 import { admin } from "./admin";
 import { checkFormula } from "./formula";
+import { agree } from "./terms";
 import { DAILY, sweep } from "./sweep";
 import { crawlCatalog } from "./catalog";
 
@@ -192,6 +193,9 @@ export default {
     }
     if (url.pathname === "/api/v1/auth/token") {
       return request.method === "POST" ? redeem(request, env, nowS) : json({ error: "method_not_allowed" }, 405, { allow: "POST" });
+    }
+    if (url.pathname === "/api/v1/terms") {
+      return request.method === "POST" ? agree(request, env, nowS) : json({ error: "method_not_allowed" }, 405, { allow: "POST" });
     }
     if (url.pathname === "/api/v1/submissions") {
       if (request.method === "POST") {

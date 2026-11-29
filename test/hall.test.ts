@@ -278,6 +278,53 @@ describe("hall of fame", () => {
     expect(body.history).toEqual({ ...older, regains: [] });
   });
 
+  it("tells how much of a player's history the replays of the scan cover", async () => {
+    await account(8, "Historian");
+    const partial = { kind: "partial", first: 1_625_000_000, missing: 0.432, late: true };
+    await scanFor(8, scanOf(8, { timeline: timelineOf(), coverage: { ...partial, secret: "x" } }));
+    const body = await (await SELF.fetch("https://api.test/api/submissions/8")).json<Record<string, unknown>>();
+    expect(body.coverage).toEqual(partial);
+    expect(body.history).toEqual(timelineOf());
+    for (const query of ["?offset=1", "?with=potential"]) {
+      expect(await (await SELF.fetch(`https://api.test/api/submissions/8${query}`)).json(), query).not.toHaveProperty("coverage");
+    }
+  });
+
+  it("leaves the history out when the scan has no replays of the player", async () => {
+    await account(8, "Newcomer");
+    const none = { kind: "none", first: null, missing: 1, late: false };
+    await scanFor(8, scanOf(8, { timeline: timelineOf(), coverage: none }));
+    const body = await (await SELF.fetch("https://api.test/api/submissions/8")).json<Record<string, unknown>>();
+    expect(body.history).toBeNull();
+    expect(body.coverage).toEqual(none);
+  });
+
+  it("leaves out an older history made of nothing but the plays of a profile", async () => {
+    await account(8, "Profile");
+    const known = timelineOf();
+    const borrowed = known.firsts_now.map((first) => ({ ...first, from_profile: true }));
+    await scanFor(8, scanOf(8, { timeline: { ...known, firsts_then: borrowed, firsts_now: borrowed } }));
+    const body = await (await SELF.fetch("https://api.test/api/submissions/8")).json<Record<string, unknown>>();
+    expect(body.history).toBeNull();
+    expect(body.coverage).toEqual({ kind: "none", first: null, missing: 1, late: false });
+    await scanFor(8, scanOf(8, { made_at: 1_790_000_100, timeline: { ...known, firsts_then: [...borrowed, known.firsts_now[0]], firsts_now: borrowed } }));
+    const mixed = await (await SELF.fetch("https://api.test/api/submissions/8")).json<Record<string, unknown>>();
+    expect(mixed.history).not.toBeNull();
+    expect(mixed.coverage).toBeNull();
+  });
+
+  it("drops what it cannot read about the replays and keeps the scan", async () => {
+    await account(8, "Broken");
+    const good = { kind: "full", first: 1_400_000_000, missing: 0, late: false };
+    const broken = [{ ...good, kind: "some" }, { ...good, first: "soon" }, { ...good, missing: 2 }, { ...good, late: 1 }, "full", []];
+    for (const [index, coverage] of broken.entries()) {
+      await scanFor(8, scanOf(8, { made_at: 1_790_000_000 + index, timeline: timelineOf(), coverage }));
+      const body = await (await SELF.fetch("https://api.test/api/submissions/8")).json<Record<string, unknown>>();
+      expect(body.coverage, JSON.stringify(coverage)).toBeNull();
+      expect(body.history, JSON.stringify(coverage)).toEqual(timelineOf());
+    }
+  });
+
   it("keeps a scan whose history or uncounted plays are broken and leaves them out", async () => {
     await account(9, "Broken");
     const good = { ...lostRow(5), place: 1, weight: 0, weighted: 0, pp: 230, lost: false, kept_pp: null, status: "loved", extra: "loved" };

@@ -6,7 +6,7 @@ import { readLimited } from "./maps";
 import { countPut, warn } from "./budget";
 import { forgetUnused } from "./replays";
 import { keyOf } from "./scans";
-import { historyOf } from "./timeline";
+import { coverageOf, historyOf } from "./timeline";
 import { DAY_S, MAX_ID, MAX_PP, MAX_TEXT, MODS, amount, dated, objectOf, whole } from "./values";
 
 const MAX_BODY = 4 * 1024 * 1024;
@@ -43,6 +43,7 @@ export interface SavedScan {
   lost_ranked: number;
   potential?: Potential | null;
   timeline?: unknown;
+  coverage?: unknown;
 }
 
 interface Sent {
@@ -229,7 +230,13 @@ function sentOf(text: string, nowS: number): Sent | null {
   ) {
     return null;
   }
-  const history = historyOf(fields.timeline, nowS);
+  const coverage = coverageOf(fields.coverage, nowS);
+  if (coverage) {
+    fields.coverage = coverage;
+  } else {
+    delete fields.coverage;
+  }
+  const history = coverage?.kind === "none" ? null : historyOf(fields.timeline, nowS);
   if (history) {
     fields.timeline = history;
   } else {

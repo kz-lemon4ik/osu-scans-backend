@@ -4,7 +4,7 @@ import type { Env } from "./env";
 import { topMatches } from "./matches";
 import { loadScan } from "./scans";
 import { GRADES, MODS, TOP_ROWS, extrasOk, json, keptNumbers, ownList, privately, type SavedScan } from "./submissions";
-import { historyOf } from "./timeline";
+import { shownHistory } from "./timeline";
 
 const PAGE = 50;
 const MAX_PAGE = 100;
@@ -255,7 +255,7 @@ function detail(row: Row, scan: SavedScan | null, page: Page, files: Map<number,
     if (page.extras) {
       body.extras = extras.map(extraRow);
     } else if (!page.potential) {
-      body.history = historyOf(scan.timeline, nowS);
+      Object.assign(body, shownHistory(scan.timeline, scan.coverage, nowS));
       body.extras_count = extras.length;
     }
   }

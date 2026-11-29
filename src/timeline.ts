@@ -140,6 +140,28 @@ function totalOf(value: unknown, nowS: number): Fields | null {
   return v && whole(v.milestone, MAX_PP) && dated(v.time, nowS) ? { milestone: v.milestone, time: v.time } : null;
 }
 
+const COVERAGE = new Set(["none", "partial", "full"]);
+const NO_REPLAYS = { kind: "none", first: null, missing: 1, late: false };
+
+export function coverageOf(value: unknown, nowS: number): Fields | null {
+  const v = objectOf(value);
+  if (!v || !COVERAGE.has(v.kind as string) || !(v.first === null || dated(v.first, nowS)) || !amount(v.missing, 1) || typeof v.late !== "boolean") {
+    return null;
+  }
+  return { kind: v.kind, first: v.first, missing: v.missing, late: v.late };
+}
+
+export function shownHistory(timeline: unknown, sent: unknown, nowS: number): { history: Fields | null; coverage: Fields | null } {
+  const history = historyOf(timeline, nowS);
+  const coverage = coverageOf(sent, nowS);
+  if (coverage) {
+    return { history: coverage.kind === "none" ? null : history, coverage };
+  }
+  const firsts = (history?.firsts_then ?? []) as Fields[];
+  const borrowed = firsts.length > 0 && firsts.every((first) => first.from_profile === true);
+  return borrowed ? { history: null, coverage: NO_REPLAYS } : { history, coverage: null };
+}
+
 export function historyOf(value: unknown, nowS: number): Fields | null {
   const v = objectOf(value);
   if (!v || !dated(v.made_at, nowS) || (v.first_play !== undefined && v.first_play !== null && !dated(v.first_play, nowS))) {

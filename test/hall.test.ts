@@ -221,6 +221,27 @@ describe("hall of fame", () => {
     expect(body.lost_scores.map((row) => row.counted_pp)).toEqual([190, null]);
   });
 
+  it("tells what the Loved plays would add to the pp, as the Unranked PP top starts", async () => {
+    await account(8, "Lover");
+    const extra = { ...lostRow(5), place: 1, weight: 0, weighted: 0, pp: 230, lost: false, kept_pp: null, status: "loved", extra: "loved", beatmap_id: 5 };
+    const potential = {
+      current_pp: 1000,
+      potential_pp: 1050,
+      global_rank: 500,
+      lost_in_top: 0,
+      rows: [],
+      online: [{ place: 1, pp: 190, weight: 1, weighted: 190, beatmap_id: 1 }],
+      extras: [extra, { ...extra, place: 2, pp: 900, status: "graveyard", extra: "practice", beatmap_id: 6 }, { ...extra, place: 3, pp: 100, beatmap_id: 1 }],
+    };
+    await scanFor(8, scanOf(8, { potential }));
+    const gain = async (query: string) =>
+      (await (await SELF.fetch(`https://api.test/api/submissions/8${query}`)).json<{ summary_stats: { unranked_gain: number | null } }>()).summary_stats.unranked_gain;
+    expect(await gain("")).toBeCloseTo(810 + 230 + 190 * 0.95 - 1000, 6);
+    expect(await gain("?limit=1")).toBeCloseTo(220.5, 6);
+    await scanFor(8, scanOf(8, { made_at: 1_790_000_001, potential: { ...potential, extras: [] } }));
+    expect(await gain("")).toBeNull();
+  });
+
   it("shows the milestones, reworks and every play osu! does not count of a published scan and nothing it does not know", async () => {
     await account(8, "Historian");
     const extra = { ...lostRow(5), place: 1, weight: 0, weighted: 0, pp: 230, lost: false, kept_pp: null, status: "loved", extra: "loved", secret: "x" };

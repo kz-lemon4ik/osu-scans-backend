@@ -191,6 +191,38 @@ function onlineRow(row: Record<string, unknown>): Record<string, unknown> {
   return { ...lostScore(row, null), status: "ranked", place: numberOr(row.place), weight: numberOr(row.weight), weighted: numberOr(row.weighted) };
 }
 
+const TOP_PLAYS = 200;
+const WEIGHT = 0.95;
+
+function weightedSum(pps: number[]): number {
+  return [...pps]
+    .sort((a, b) => b - a)
+    .slice(0, TOP_PLAYS)
+    .reduce((sum, pp, index) => sum + pp * WEIGHT ** index, 0);
+}
+
+function unrankedGain(online: unknown, extras: Record<string, unknown>[], currentPp: number): number | null {
+  if (extras.length === 0 || !Number.isFinite(currentPp)) {
+    return null;
+  }
+  const ranked = (Array.isArray(online) ? online : []).flatMap((value) => {
+    const entry = rowOf(value);
+    const pp = entry ? numberOr(entry.pp) : null;
+    return entry && pp !== null ? [{ map: numberOr(entry.beatmap_id), pp }] : [];
+  });
+  const loved = extras.flatMap((entry) => {
+    const pp = numberOr(entry.pp);
+    return entry.extra === "loved" && pp !== null ? [{ map: numberOr(entry.beatmap_id), pp }] : [];
+  });
+  const best = new Map<string, number>();
+  [...ranked, ...loved].forEach((play, index) => {
+    const key = play.map ? `map${play.map}` : `row${index}`;
+    best.set(key, Math.max(best.get(key) ?? Number.NEGATIVE_INFINITY, play.pp));
+  });
+  const bonus = currentPp - weightedSum(ranked.map((play) => play.pp));
+  return bonus + weightedSum([...best.values()]) - currentPp;
+}
+
 function detail(row: Row, scan: SavedScan | null, page: Page, files: Map<number, string>, place: number | null): Record<string, unknown> {
   const nowS = Math.floor(Date.now() / 1000);
   const listed = scan ? rowsOf(scan) : [];
@@ -219,6 +251,7 @@ function detail(row: Row, scan: SavedScan | null, page: Page, files: Map<number,
   };
   if (scan && page.offset === 0) {
     const extras = extrasOk(potential.extras, nowS) ? potential.extras : [];
+    (body.summary_stats as Record<string, unknown>).unranked_gain = unrankedGain(potential.online, extras, row.current_pp ?? Number.NaN);
     if (page.extras) {
       body.extras = extras.map(extraRow);
     } else if (!page.potential) {

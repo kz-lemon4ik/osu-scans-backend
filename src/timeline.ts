@@ -74,7 +74,7 @@ function earlierOf(value: unknown, nowS: number): Fields | null {
 
 const SCORE_PAGE = /^(osu\/)?[1-9]\d{0,18}$/;
 
-function detailsOf(value: unknown, nowS: number): Fields | null {
+function detailsOf(value: unknown, nowS: number, outer: boolean): Fields | null {
   const v = objectOf(value);
   const hits = objectOf(v?.hits);
   if (
@@ -92,7 +92,7 @@ function detailsOf(value: unknown, nowS: number): Fields | null {
   ) {
     return null;
   }
-  const without = v.without === undefined ? undefined : firstOf(v.without, nowS, false);
+  const without = !outer || v.without === undefined ? undefined : firstOf(v.without, nowS, false);
   if (without === null) {
     return null;
   }
@@ -110,7 +110,7 @@ function detailsOf(value: unknown, nowS: number): Fields | null {
   };
 }
 
-function firstOf(value: unknown, nowS: number, detailed = true): Fields | null {
+function firstOf(value: unknown, nowS: number, outer = true): Fields | null {
   const v = objectOf(value);
   if (
     !v ||
@@ -133,7 +133,7 @@ function firstOf(value: unknown, nowS: number, detailed = true): Fields | null {
   if (earlier === null) {
     return null;
   }
-  const details = detailed && v.details !== undefined ? detailsOf(v.details, nowS) : null;
+  const details = v.details !== undefined ? detailsOf(v.details, nowS, outer) : null;
   return {
     milestone: v.milestone,
     time: v.time,
@@ -159,7 +159,8 @@ function starSideOf(value: unknown, nowS: number): Fields | null {
   }
   const kinds: Fields = {};
   for (const kind of ["pass", "full_combo", "perfect"]) {
-    const firsts = listOf(v[kind], MAX_MARKS, (first) => firstOf(first, nowS));
+    const rows = v[kind];
+    const firsts = Array.isArray(rows) ? listOf(rows.slice(0, MAX_MARKS), MAX_MARKS, (first) => firstOf(first, nowS)) : null;
     if (!firsts) {
       return null;
     }

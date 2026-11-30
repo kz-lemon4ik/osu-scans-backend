@@ -313,8 +313,9 @@ describe("hall of fame", () => {
     await account(8, "Detailed");
     const known = timelineOf();
     const details = { artist: "supercell", creator: "Mapper", accuracy: 98.65, hits: { n300: 500, n100: 5, n50: 0, misses: 1 }, max_combo: 700, score: 4_100_000_000, grade: "S", score_page: "osu/4973600436", loved: true };
-    const without = { ...known.firsts_now[0], milestone: 500 };
-    const first = { ...known.firsts_now[0], details: { ...details, without, secret: "x" } };
+    const without = { ...known.firsts_now[0], milestone: 500, details: { ...details, score_page: "osu/5" } };
+    const nested = { ...without, details: { ...without.details, without: known.firsts_now[0] } };
+    const first = { ...known.firsts_now[0], details: { ...details, without: nested, secret: "x" } };
     const loved = { pass: [first], full_combo: [], perfect: [] };
     const stars = { then: loved, now: loved, then_loved: loved, now_loved: loved, then_strict: loved };
     await scanFor(8, scanOf(8, { timeline: { ...known, firsts_then: [first], stars } }));
@@ -323,6 +324,20 @@ describe("hall of fame", () => {
     expect(body.history.firsts_then).toEqual([shown]);
     expect(Object.keys(body.history.stars).sort()).toEqual(["now", "now_loved", "then", "then_loved"]);
     expect(body.history.stars.now_loved).toEqual({ pass: [shown], full_combo: [], perfect: [] });
+  });
+
+  it("shows the first stars of a list that is too long instead of losing the history", async () => {
+    await account(8, "Starry");
+    const known = timelineOf();
+    const rows = Array.from({ length: 262 }, (_, index) => ({ ...known.firsts_now[0], milestone: index + 1 }));
+    const side = { pass: rows, full_combo: [], perfect: [] };
+    const stars = { then: side, now: side, then_loved: side, now_loved: side };
+    await scanFor(8, scanOf(8, { timeline: { ...known, stars } }));
+    const body = await (await SELF.fetch("https://api.test/api/submissions/8")).json<{ history: { stars: Record<string, { pass: { milestone: number }[] }> } }>();
+    for (const kind of ["then", "now", "then_loved", "now_loved"]) {
+      const shown = body.history.stars[kind].pass.map((first) => first.milestone);
+      expect(shown, kind).toEqual(Array.from({ length: 200 }, (_, index) => index + 1));
+    }
   });
 
   it("leaves out the details of a milestone it cannot read and keeps the milestone", async () => {

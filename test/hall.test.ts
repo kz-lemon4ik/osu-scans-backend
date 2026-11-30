@@ -278,6 +278,47 @@ describe("hall of fame", () => {
     expect(body.history).toEqual({ ...older, regains: [] });
   });
 
+  it("keeps what the score sheet of a milestone shows and nothing it does not know", async () => {
+    await account(8, "Detailed");
+    const known = timelineOf();
+    const details = { artist: "supercell", creator: "Mapper", accuracy: 98.65, hits: { n300: 500, n100: 5, n50: 0, misses: 1 }, max_combo: 700, score: 4_100_000_000, grade: "S", score_page: "osu/4973600436", loved: true };
+    const without = { ...known.firsts_now[0], milestone: 500 };
+    const first = { ...known.firsts_now[0], details: { ...details, without, secret: "x" } };
+    const loved = { pass: [first], full_combo: [], perfect: [] };
+    const stars = { then: loved, now: loved, then_loved: loved, now_loved: loved, then_strict: loved };
+    await scanFor(8, scanOf(8, { timeline: { ...known, firsts_then: [first], stars } }));
+    const body = await (await SELF.fetch("https://api.test/api/submissions/8")).json<{ history: { firsts_then: unknown[]; stars: Record<string, unknown> } }>();
+    const shown = { ...known.firsts_now[0], details: { ...details, without } };
+    expect(body.history.firsts_then).toEqual([shown]);
+    expect(Object.keys(body.history.stars).sort()).toEqual(["now", "now_loved", "then", "then_loved"]);
+    expect(body.history.stars.now_loved).toEqual({ pass: [shown], full_combo: [], perfect: [] });
+  });
+
+  it("leaves out the details of a milestone it cannot read and keeps the milestone", async () => {
+    await account(8, "Broken");
+    const known = timelineOf();
+    const good = { artist: "a", creator: "b", accuracy: 98, hits: { n300: 5, n100: 0, n50: 0, misses: 0 }, max_combo: 7, score: 10, grade: "A" };
+    const broken = [
+      { ...good, accuracy: 101 },
+      { ...good, hits: { n300: 5 } },
+      { ...good, grade: "Z" },
+      { ...good, artist: "x".repeat(5000) },
+      { ...good, score_page: 5 },
+      { ...good, score_page: "osu/0" },
+      { ...good, score_page: "osu/1/../../x" },
+      { ...good, score_page: "taiko/7" },
+      { ...good, loved: "yes" },
+      { ...good, without: { milestone: 1 } },
+      "details",
+    ];
+    for (const [index, details] of broken.entries()) {
+      const first = { ...known.firsts_now[0], details };
+      await scanFor(8, scanOf(8, { made_at: 1_790_000_000 + index, timeline: { ...known, firsts_then: [first] } }));
+      const body = await (await SELF.fetch("https://api.test/api/submissions/8")).json<{ history: { firsts_then: unknown[] } }>();
+      expect(body.history.firsts_then, JSON.stringify(details).slice(0, 80)).toEqual([known.firsts_now[0]]);
+    }
+  });
+
   it("tells how much of a player's history the replays of the scan cover", async () => {
     await account(8, "Historian");
     const partial = { kind: "partial", first: 1_625_000_000, missing: 0.432, late: true };

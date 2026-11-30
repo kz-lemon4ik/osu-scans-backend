@@ -3,8 +3,9 @@ import { onlinePp, withOnline } from "./counted";
 import type { Env } from "./env";
 import { topMatches } from "./matches";
 import { loadScan } from "./scans";
-import { GRADES, MODS, TOP_ROWS, extrasOk, json, keptNumbers, ownList, privately, type SavedScan } from "./submissions";
+import { MODS, TOP_ROWS, extrasOk, json, keptNumbers, ownList, privately, type SavedScan } from "./submissions";
 import { shownHistory } from "./timeline";
+import { GRADES } from "./values";
 
 const PAGE = 50;
 const MAX_PAGE = 100;

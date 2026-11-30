@@ -1,4 +1,4 @@
-import { MAX_ID, MAX_MODS, MAX_PP, MAX_TEXT, MODS, amount, dated, objectOf, whole } from "./values";
+import { GRADES, HIT_COUNTS, MAX_ID, MAX_MODS, MAX_PP, MAX_TEXT, MODS, amount, dated, objectOf, whole } from "./values";
 
 const MAX_SYSTEMS = 32;
 const MAX_POINTS = 2_000;
@@ -72,7 +72,45 @@ function earlierOf(value: unknown, nowS: number): Fields | null {
   return v && dated(v.time, nowS) && amount(v.pp) && text(v.title) && text(v.version) ? { time: v.time, pp: v.pp, title: v.title, version: v.version } : null;
 }
 
-function firstOf(value: unknown, nowS: number): Fields | null {
+const SCORE_PAGE = /^(osu\/)?[1-9]\d{0,18}$/;
+
+function detailsOf(value: unknown, nowS: number): Fields | null {
+  const v = objectOf(value);
+  const hits = objectOf(v?.hits);
+  if (
+    !v ||
+    !hits ||
+    !text(v.artist) ||
+    !text(v.creator) ||
+    !amount(v.accuracy, 100) ||
+    !HIT_COUNTS.every((key) => whole(hits[key], MAX_ID)) ||
+    !whole(v.max_combo, MAX_ID) ||
+    !whole(v.score, MAX_ID) ||
+    !GRADES.has(v.grade as string) ||
+    (v.score_page !== undefined && !(typeof v.score_page === "string" && SCORE_PAGE.test(v.score_page))) ||
+    (v.loved !== undefined && typeof v.loved !== "boolean")
+  ) {
+    return null;
+  }
+  const without = v.without === undefined ? undefined : firstOf(v.without, nowS, false);
+  if (without === null) {
+    return null;
+  }
+  return {
+    artist: v.artist,
+    creator: v.creator,
+    accuracy: v.accuracy,
+    hits: Object.fromEntries(HIT_COUNTS.map((key) => [key, hits[key]])),
+    max_combo: v.max_combo,
+    score: v.score,
+    grade: v.grade,
+    ...(v.score_page === undefined ? {} : { score_page: v.score_page }),
+    ...(v.loved === true ? { loved: true } : {}),
+    ...(without ? { without } : {}),
+  };
+}
+
+function firstOf(value: unknown, nowS: number, detailed = true): Fields | null {
   const v = objectOf(value);
   if (
     !v ||
@@ -95,6 +133,7 @@ function firstOf(value: unknown, nowS: number): Fields | null {
   if (earlier === null) {
     return null;
   }
+  const details = detailed && v.details !== undefined ? detailsOf(v.details, nowS) : null;
   return {
     milestone: v.milestone,
     time: v.time,
@@ -109,6 +148,7 @@ function firstOf(value: unknown, nowS: number): Fields | null {
     ...(earlier ? { earlier } : {}),
     ...(v.from_profile === true ? { from_profile: true } : {}),
     ...(typeof v.mods === "string" && v.mods !== "" ? { mods: v.mods } : {}),
+    ...(details ? { details } : {}),
   };
 }
 
@@ -132,7 +172,12 @@ function starsOf(value: unknown, nowS: number): Fields | null {
   const v = objectOf(value);
   const then = v && starSideOf(v.then, nowS);
   const now = v && starSideOf(v.now, nowS);
-  return then && now ? { then, now } : null;
+  const thenLoved = v && v.then_loved !== undefined ? starSideOf(v.then_loved, nowS) : undefined;
+  const nowLoved = v && v.now_loved !== undefined ? starSideOf(v.now_loved, nowS) : undefined;
+  if (!then || !now || thenLoved === null || nowLoved === null) {
+    return null;
+  }
+  return { then, now, ...(thenLoved && nowLoved ? { then_loved: thenLoved, now_loved: nowLoved } : {}) };
 }
 
 function totalOf(value: unknown, nowS: number): Fields | null {

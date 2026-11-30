@@ -22,3 +22,6 @@ export function objectOf(value: unknown): Record<string, unknown> | null {
 
 export const MODS = /^(?:[A-Z][A-Z0-9])*$/;
 export const MAX_MODS = 32;
+
+export const GRADES = new Set(["XH", "X", "SH", "S", "A", "B", "C", "D"]);
+export const HIT_COUNTS = ["n300", "n100", "n50", "misses"];

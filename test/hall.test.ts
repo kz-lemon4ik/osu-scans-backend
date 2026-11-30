@@ -143,6 +143,7 @@ describe("hall of fame", () => {
         average_gap: 52,
         biggest_gap: 53,
         oldest_played: new Date(1_700_000_001 * 1000).toISOString(),
+        lost_by_status: { ranked: 3, loved: 0, unranked: 0 },
       },
       lost_scores: [
         {
@@ -276,6 +277,36 @@ describe("hall of fame", () => {
     await scanFor(8, scanOf(8, { timeline: older }));
     const body = await (await SELF.fetch("https://api.test/api/submissions/8")).json<{ history: Record<string, unknown> | null }>();
     expect(body.history).toEqual({ ...older, regains: [] });
+  });
+
+  it("lists the lost plays of the picked statuses and counts all of them", async () => {
+    await account(7, "Statuses");
+    const row = (id: number, status: string | null) => ({ ...lostRow(id), status });
+    const lost = [row(1, "ranked"), row(2, "approved"), row(3, "loved"), row(4, "graveyard"), row(5, "qualified"), row(6, "unknown"), row(7, "pending")];
+    await scanFor(7, scanOf(7, { lost, lost_total: 7, lost_ranked: 2 }));
+    type Answer = { lost_scores: { beatmap_id: number }[]; total_count: number; summary_stats: { lost_by_status: unknown; lost_scores_total: number } };
+    const ask = async (query: string) => (await SELF.fetch(`https://api.test/api/submissions/7?${query}`)).json<Answer>();
+    const ids = (answer: Answer) => answer.lost_scores.map((play) => play.beatmap_id);
+    const all = ids(await ask(""));
+    expect(all).toHaveLength(7);
+    const picked: [string, number[]][] = [
+      ["status=ranked", [all[0], all[1]]],
+      ["status=loved", [all[2]]],
+      ["status=unranked", all.slice(3)],
+      ["status=loved,ranked", all.slice(0, 3)],
+      ["status=ranked,loved,unranked", all],
+      ["status=", []],
+      ["status=nonsense", []],
+    ];
+    for (const [query, expected] of picked) {
+      const answer = await ask(query);
+      expect(ids(answer), query).toEqual(expected);
+      expect(answer.total_count, query).toBe(expected.length);
+      expect(answer.summary_stats.lost_by_status, query).toEqual({ ranked: 2, loved: 1, unranked: 4 });
+      expect(answer.summary_stats.lost_scores_total, query).toBe(7);
+    }
+    expect(ids(await ask("status=unranked&offset=2&limit=1"))).toEqual([all[5]]);
+    expect(ids(await ask(""))).toEqual(all);
   });
 
   it("keeps what the score sheet of a milestone shows and nothing it does not know", async () => {

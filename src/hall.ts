@@ -43,6 +43,7 @@ interface Page {
   potential: boolean;
   extras: boolean;
   gap: boolean;
+  statuses: Status[] | null;
 }
 
 interface Placed {
@@ -94,7 +95,27 @@ export function pageOf(url: URL): Page {
     potential: wanted.has("potential"),
     extras: wanted.has("extras"),
     gap: url.searchParams.get("sort") === "gap",
+    statuses: statusesOf(url.searchParams.get("status")),
   };
+}
+
+const STATUSES = ["ranked", "loved", "unranked"] as const;
+
+type Status = (typeof STATUSES)[number];
+
+function statusesOf(text: string | null): Status[] | null {
+  if (text === null) {
+    return null;
+  }
+  const wanted = new Set(text.split(","));
+  return STATUSES.filter((status) => wanted.has(status));
+}
+
+function statusOf(row: Record<string, unknown>): Status {
+  if (row.status === "ranked" || row.status === "approved") {
+    return "ranked";
+  }
+  return row.status === "loved" ? "loved" : "unranked";
 }
 
 function idsOf(text: string | null): number[] | null {
@@ -227,7 +248,9 @@ function unrankedGain(online: unknown, extras: Record<string, unknown>[], curren
 function detail(row: Row, scan: SavedScan | null, page: Page, files: Map<number, string>, place: number | null): Record<string, unknown> {
   const nowS = Math.floor(Date.now() / 1000);
   const listed = scan ? rowsOf(scan) : [];
-  const shownRows = page.gap ? [...listed].sort((a, b) => gapOf(b.row) - gapOf(a.row) || a.index - b.index) : listed;
+  const picked = page.statuses;
+  const kept = picked ? listed.filter((entry) => picked.includes(statusOf(entry.row))) : listed;
+  const shownRows = page.gap ? [...kept].sort((a, b) => gapOf(b.row) - gapOf(a.row) || a.index - b.index) : kept;
   const potential = rowOf(scan?.potential) ?? {};
   const body: Record<string, unknown> = {
     metadata: { analysis_timestamp: iso(row.made_at), user_identifier: row.username, user_id: row.osu_id },
@@ -242,6 +265,7 @@ function detail(row: Row, scan: SavedScan | null, page: Page, files: Map<number,
       potential_accuracy: row.potential_accuracy,
       lost_in_top: row.lost_in_top,
       ...sums(listed.map((entry) => entry.row)),
+      ...(scan ? { lost_by_status: Object.fromEntries(STATUSES.map((status) => [status, listed.filter((entry) => statusOf(entry.row) === status).length])) } : {}),
     },
     lost_scores: shownRows.slice(page.offset, page.offset + page.limit).map(({ row: lost, index }) => lostScore(lost, files.get(index) ?? null)),
     total_count: scan ? shownRows.length : row.lost_total,
@@ -345,7 +369,7 @@ export async function player(env: Env, identifier: string, page: Page, origin: s
     return json({ error: "not_found" }, 404);
   }
   const wanted = [page.potential ? "potential" : "", page.extras ? "extras" : ""].filter(Boolean).join(",");
-  const key = new Request(`${origin}/api/submissions/~${row.id}?offset=${page.offset}&limit=${page.limit}${wanted ? `&with=${wanted}` : ""}${page.gap ? "&sort=gap" : ""}`);
+  const key = new Request(`${origin}/api/submissions/~${row.id}?offset=${page.offset}&limit=${page.limit}${wanted ? `&with=${wanted}` : ""}${page.gap ? "&sort=gap" : ""}${page.statuses ? `&status=${page.statuses.join(",")}` : ""}`);
   const cached = await caches.default.match(key);
   if (cached) {
     return privately(cached);

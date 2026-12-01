@@ -12,6 +12,7 @@ const SCANS_PER_TICK = 5;
 const MAP_BATCH = 50;
 const PLAYS_KEPT = 5;
 const CONSIDERED = 1_000;
+const OVER_BEST = 2;
 const KEPT = ["pp", "score", "beatmap_id", "beatmapset_id", "artist", "title", "creator", "version", "mods", "accuracy", "hits", "grade", "status", "unix_time"];
 
 export const KINDS = ["loved", "unranked"] as const;
@@ -69,6 +70,11 @@ export function onlineOf(scan: SavedScan): OnlinePlay[] {
     const row = fieldsOf(value);
     return row && finite(row.pp) ? [{ map: finite(row.beatmap_id) ? row.beatmap_id : null, pp: row.pp }] : [];
   });
+}
+
+export function believable(online: OnlinePlay[], extras: ExtraPlay[]): ExtraPlay[] {
+  const best = online.reduce((most, play) => Math.max(most, play.pp), 0);
+  return extras.filter((play) => play.pp <= best * OVER_BEST);
 }
 
 export function playsOfKind(rows: Fields[], kind: Kind): ExtraPlay[] {
@@ -170,13 +176,7 @@ export async function fillTops(env: Env, nowS: number): Promise<void> {
       KINDS.map(async (kind) => ({
         kind,
         osuId,
-        ...(await settle(
-          env,
-          osuId,
-          online,
-          playsOfKind(extras, kind),
-          nowS,
-        )),
+        ...(await settle(env, osuId, online, believable(online, playsOfKind(extras, kind)), nowS)),
       })),
     );
     const pending = settled.flatMap((part) => part.pending);

@@ -109,7 +109,7 @@ describe("what Loved and Unranked plays would add", () => {
     for (const id of [1, 2, 3]) {
       await knownMap(id, { status: id === 2 ? "graveyard" : "loved" });
     }
-    await publish(1, scanWith(1, { extras: [extra(1, 150), extra(2, 300, "unranked"), extra(3, 900, "practice"), extra(1, 120)] }));
+    await publish(1, scanWith(1, { extras: [extra(1, 150), extra(2, 300, "unranked"), extra(3, 390, "practice"), extra(1, 120)] }));
     await fillTops(env, nowS());
     const row = await numbers(1);
     expect(row?.loved_pp).toBeCloseTo(200 + 150 * 0.95 + 100 * 0.95 ** 2 - base, 6);
@@ -124,7 +124,7 @@ describe("what Loved and Unranked plays would add", () => {
     await env.DB.prepare("INSERT INTO missing_ids (beatmap_id, checked_at) VALUES (4, ?)").bind(nowS()).run();
     await knownMap(5, { status: "qualified" });
     await knownMap(6);
-    await publish(1, scanWith(1, { extras: [extra(1, 500), extra(2, 500), extra(3, 500), extra(4, 500), extra(5, 500), extra(6, 150), extra(6, 500, "unranked"), extra(0, 500, "unranked", { beatmap_id: null })] }));
+    await publish(1, scanWith(1, { extras: [extra(1, 390), extra(2, 390), extra(3, 390), extra(4, 390), extra(5, 390), extra(6, 150), extra(6, 390, "unranked"), extra(0, 390, "unranked", { beatmap_id: null })] }));
     await fillTops(env, nowS());
     const row = await numbers(1);
     expect(row?.loved_pp).toBeCloseTo(200 + 150 * 0.95 + 100 * 0.95 ** 2 - base, 6);
@@ -137,6 +137,29 @@ describe("what Loved and Unranked plays would add", () => {
     await publish(1, scanWith(1, { extras: [extra(900_001, 300), extra(900_002, 50)] }));
     await fillTops(env, nowS());
     expect((await numbers(1))?.loved_pp).toBeCloseTo(300 + 100 * 0.95 - base, 6);
+  });
+
+  it("leaves out a play worth more than twice the best play on osu!, as broken maps and invented plays are", async () => {
+    for (const id of [1, 2, 3]) {
+      await knownMap(id, { status: id === 3 ? "graveyard" : "loved" });
+    }
+    await publish(1, scanWith(1, { extras: [extra(1, 5000), extra(2, 400), extra(3, 400.1, "unranked")] }));
+    await publish(2, scanWith(2, { extras: [extra(1, 400.1), extra(3, 5000, "unranked")] }));
+    await fillTops(env, nowS());
+    expect((await numbers(1))?.loved_pp).toBeCloseTo(400 + 200 * 0.95 + 100 * 0.95 ** 2 - base, 6);
+    expect((await numbers(1))?.unranked_pp).toBe(0);
+    expect(await numbers(2)).toMatchObject({ loved_pp: 0, unranked_pp: 0 });
+    const { results } = await env.DB.prepare("SELECT osu_id, kind, pp FROM top_plays ORDER BY osu_id, kind").all();
+    expect(results).toEqual([{ osu_id: 1, kind: "loved", pp: 400 }]);
+  });
+
+  it("counts nothing for a player without a single play on osu!", async () => {
+    await knownMap(1);
+    const scan = scanWith(1, { extras: [extra(1, 100)] });
+    (scan.potential as { online: unknown[] }).online = [];
+    await publish(1, scan);
+    await fillTops(env, nowS());
+    expect((await numbers(1))?.loved_pp).toBe(0);
   });
 
   it("takes graveyard, pending and work in progress maps as unranked", async () => {
@@ -337,7 +360,7 @@ describe("the plays of a top", () => {
     await knownMap(20, { status: "graveyard" });
     await publish(1, scanWith(1, { extras: [...Array.from({ length: 8 }, (_, index) => extra(index + 1, 300 + index)), extra(20, 250, "unranked")] }));
     await publish(2, scanWith(2, { extras: [extra(1, 305.5)] }));
-    await publish(3, scanWith(3, { extras: [extra(2, 900)] }), "unverified");
+    await publish(3, scanWith(3, { extras: [extra(2, 390)] }), "unverified");
     await fillTops(env, nowS());
     await fillTops(env, nowS());
     const loved = await plays("?top=loved");

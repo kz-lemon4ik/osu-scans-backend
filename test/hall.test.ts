@@ -312,18 +312,20 @@ describe("hall of fame", () => {
   it("keeps what the score sheet of a milestone shows and nothing it does not know", async () => {
     await account(8, "Detailed");
     const known = timelineOf();
-    const details = { artist: "supercell", creator: "Mapper", accuracy: 98.65, hits: { n300: 500, n100: 5, n50: 0, misses: 1 }, max_combo: 700, score: 4_100_000_000, grade: "S", score_page: "osu/4973600436", loved: true };
+    const details = { artist: "supercell", creator: "Mapper", accuracy: 98.65, hits: { n300: 500, n100: 5, n50: 0, misses: 1 }, max_combo: 700, score: 4_100_000_000, grade: "S", score_page: "osu/4973600436", loved: true, unranked: true };
     const without = { ...known.firsts_now[0], milestone: 500, details: { ...details, score_page: "osu/5" } };
     const nested = { ...without, details: { ...without.details, without: known.firsts_now[0] } };
     const first = { ...known.firsts_now[0], details: { ...details, without: nested, secret: "x" } };
     const loved = { pass: [first], full_combo: [], perfect: [] };
-    const stars = { then: loved, now: loved, then_loved: loved, now_loved: loved, then_strict: loved };
+    const stars = { then: loved, now: loved, then_loved: loved, now_loved: loved, then_unranked: loved, now_unranked: loved, then_strict: loved, then_unranked_strict: loved };
     await scanFor(8, scanOf(8, { timeline: { ...known, firsts_then: [first], stars } }));
     const body = await (await SELF.fetch("https://api.test/api/submissions/8")).json<{ history: { firsts_then: unknown[]; stars: Record<string, unknown> } }>();
     const shown = { ...known.firsts_now[0], details: { ...details, without } };
     expect(body.history.firsts_then).toEqual([shown]);
-    expect(Object.keys(body.history.stars).sort()).toEqual(["now", "now_loved", "then", "then_loved"]);
-    expect(body.history.stars.now_loved).toEqual({ pass: [shown], full_combo: [], perfect: [] });
+    expect(Object.keys(body.history.stars).sort()).toEqual(["now", "now_loved", "now_unranked", "then", "then_loved", "then_unranked"]);
+    for (const kind of ["now_loved", "now_unranked", "then_unranked"]) {
+      expect(body.history.stars[kind], kind).toEqual({ pass: [shown], full_combo: [], perfect: [] });
+    }
   });
 
   it("shows the first stars of a list that is too long instead of losing the history", async () => {
@@ -331,12 +333,24 @@ describe("hall of fame", () => {
     const known = timelineOf();
     const rows = Array.from({ length: 262 }, (_, index) => ({ ...known.firsts_now[0], milestone: index + 1 }));
     const side = { pass: rows, full_combo: [], perfect: [] };
-    const stars = { then: side, now: side, then_loved: side, now_loved: side };
+    const stars = { then: side, now: side, then_loved: side, now_loved: side, then_unranked: side, now_unranked: side };
     await scanFor(8, scanOf(8, { timeline: { ...known, stars } }));
     const body = await (await SELF.fetch("https://api.test/api/submissions/8")).json<{ history: { stars: Record<string, { pass: { milestone: number }[] }> } }>();
-    for (const kind of ["then", "now", "then_loved", "now_loved"]) {
+    for (const kind of ["then", "now", "then_loved", "now_loved", "then_unranked", "now_unranked"]) {
       const shown = body.history.stars[kind].pass.map((first) => first.milestone);
       expect(shown, kind).toEqual(Array.from({ length: 200 }, (_, index) => index + 1));
+    }
+  });
+
+  it("shows no stars of a scan whose list it cannot read", async () => {
+    await account(8, "Unreadable");
+    const known = timelineOf();
+    const side = { pass: [known.firsts_now[0]], full_combo: [], perfect: [] };
+    for (const [index, kind] of ["then_loved", "now_loved", "then_unranked", "now_unranked"].entries()) {
+      const stars = { then: side, now: side, then_loved: side, now_loved: side, then_unranked: side, now_unranked: side, [kind]: { pass: "all" } };
+      await scanFor(8, scanOf(8, { made_at: 1_790_000_100 + index, timeline: { ...known, stars } }));
+      const body = await (await SELF.fetch("https://api.test/api/submissions/8")).json<{ history: { stars?: unknown } | null }>();
+      expect(body.history?.stars, kind).toBeUndefined();
     }
   });
 
@@ -354,6 +368,7 @@ describe("hall of fame", () => {
       { ...good, score_page: "osu/1/../../x" },
       { ...good, score_page: "taiko/7" },
       { ...good, loved: "yes" },
+      { ...good, unranked: 1 },
       { ...good, without: { milestone: 1 } },
       "details",
     ];

@@ -88,7 +88,8 @@ function detailsOf(value: unknown, nowS: number, outer: boolean): Fields | null 
     !whole(v.score, MAX_ID) ||
     !GRADES.has(v.grade as string) ||
     (v.score_page !== undefined && !(typeof v.score_page === "string" && SCORE_PAGE.test(v.score_page))) ||
-    (v.loved !== undefined && typeof v.loved !== "boolean")
+    (v.loved !== undefined && typeof v.loved !== "boolean") ||
+    (v.unranked !== undefined && typeof v.unranked !== "boolean")
   ) {
     return null;
   }
@@ -106,6 +107,7 @@ function detailsOf(value: unknown, nowS: number, outer: boolean): Fields | null 
     grade: v.grade,
     ...(v.score_page === undefined ? {} : { score_page: v.score_page }),
     ...(v.loved === true ? { loved: true } : {}),
+    ...(v.unranked === true ? { unranked: true } : {}),
     ...(without ? { without } : {}),
   };
 }
@@ -173,12 +175,21 @@ function starsOf(value: unknown, nowS: number): Fields | null {
   const v = objectOf(value);
   const then = v && starSideOf(v.then, nowS);
   const now = v && starSideOf(v.now, nowS);
-  const thenLoved = v && v.then_loved !== undefined ? starSideOf(v.then_loved, nowS) : undefined;
-  const nowLoved = v && v.now_loved !== undefined ? starSideOf(v.now_loved, nowS) : undefined;
-  if (!then || !now || thenLoved === null || nowLoved === null) {
+  if (!v || !then || !now) {
     return null;
   }
-  return { then, now, ...(thenLoved && nowLoved ? { then_loved: thenLoved, now_loved: nowLoved } : {}) };
+  const stars: Fields = { then, now };
+  for (const kind of ["loved", "unranked"]) {
+    const [before, today] = [v[`then_${kind}`], v[`now_${kind}`]].map((side) => (side === undefined ? undefined : starSideOf(side, nowS)));
+    if (before === null || today === null) {
+      return null;
+    }
+    if (before && today) {
+      stars[`then_${kind}`] = before;
+      stars[`now_${kind}`] = today;
+    }
+  }
+  return stars;
 }
 
 function totalOf(value: unknown, nowS: number): Fields | null {

@@ -172,6 +172,7 @@ describe("hall of fame", () => {
       total_count: 3,
       verified: false,
       hall_rank: 1,
+      hall_places: { lost: 1, reworks: null, loved: null, unranked: null },
       potential_rank: null,
       include_all: false,
     });

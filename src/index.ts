@@ -9,6 +9,7 @@ import { KINDS, type Kind, listPictures, putPicture, removeFromApp, removeFromSi
 import { listOwn, ownOnSite, removeOwn, setVisibility, submit } from "./submissions";
 import { one, ownForSite, pageOf, player, table } from "./hall";
 import { fillPlays, plays } from "./plays";
+import { fillTops } from "./tops";
 import { checkProgress, progressPage, trackProgress } from "./fixes";
 import { release } from "./releases";
 import { admin } from "./admin";
@@ -309,7 +310,7 @@ export default {
       controller.cron === DAILY
         ? runAll([() => sweep(env, nowS), () => reportStalled(env, nowS), () => checkFormula(env, nowS)])
         : runAll(
-            [() => runChecks(env, nowS), () => fillPlays(env, nowS)],
+            [() => runChecks(env, nowS), () => fillPlays(env, nowS), () => fillTops(env, nowS)],
             [() => trackProgress(env, nowS).then(() => checkProgress(env, nowS))],
             [() => crawlCatalog(env)],
           ),

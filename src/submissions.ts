@@ -7,6 +7,7 @@ import { countPut, warn } from "./budget";
 import { forgetUnused } from "./replays";
 import { keyOf } from "./scans";
 import { coverageOf, historyOf } from "./timeline";
+import { reworksOf } from "./tops";
 import { DAY_S, GRADES, HIT_COUNTS, MAX_ID, MAX_PP, MAX_TEXT, MODS, amount, dated, objectOf, whole } from "./values";
 
 const MAX_BODY = 4 * 1024 * 1024;
@@ -61,19 +62,24 @@ export interface Kept {
   potential_accuracy: number | null;
   lost_in_top: number | null;
   include_all: number;
+  reworks_pp: number | null;
+  reworks_rough: number;
 }
 
 function finiteOr(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
-export function keptNumbers(scan: SavedScan): Kept {
+export function keptNumbers(scan: SavedScan, nowS: number): Kept {
+  const reworks = reworksOf(scan, nowS);
   const potential = objectOf(scan.potential) ?? {};
   return {
     current_accuracy: finiteOr(potential.current_accuracy),
     potential_accuracy: finiteOr(potential.potential_accuracy),
     lost_in_top: finiteOr(potential.lost_in_top),
     include_all: (scan as { include_all?: unknown }).include_all === true ? 1 : 0,
+    reworks_pp: reworks?.pp ?? null,
+    reworks_rough: reworks?.rough ? 1 : 0,
   };
 }
 
@@ -303,7 +309,7 @@ export async function submit(request: Request, env: Env, nowS: number, ctx: Exec
   await countPut(env, nowS);
   const inserted = await env.DB.batch([
     env.DB.prepare(
-      "INSERT INTO submissions (id, osu_id, created_at, made_at, visibility, status, current_pp, potential_pp, lost_pp, global_rank, lost_total, lost_ranked, app, formula, data_hash, size, current_accuracy, potential_accuracy, lost_in_top, include_all) SELECT ?, ?, ?, ?, 'private', 'unverified', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM submission_log WHERE osu_id = ? AND at > ?) < ?",
+      "INSERT INTO submissions (id, osu_id, created_at, made_at, visibility, status, current_pp, potential_pp, lost_pp, global_rank, lost_total, lost_ranked, app, formula, data_hash, size, current_accuracy, potential_accuracy, lost_in_top, include_all, reworks_pp, reworks_rough) SELECT ?, ?, ?, ?, 'private', 'unverified', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM submission_log WHERE osu_id = ? AND at > ?) < ?",
     ).bind(
       id,
       osuId,
@@ -319,7 +325,7 @@ export async function submit(request: Request, env: Env, nowS: number, ctx: Exec
       sent.formula,
       hash,
       packed.byteLength,
-      ...Object.values(keptNumbers(sent.scan)),
+      ...Object.values(keptNumbers(sent.scan, nowS)),
       osuId,
       nowS - HOUR_S,
       PER_HOUR,
@@ -387,7 +393,7 @@ export async function setVisibility(
   const known = await snapshot((path) => gateOf(env).peek(path), osuId);
   const facts = Object.keys(known).length > 0 ? JSON.stringify(known) : null;
   const [published] = await env.DB.batch<Answer>([
-    env.DB.prepare("UPDATE submissions SET visibility = 'public', published_at = ?, plays_at = NULL WHERE id = ? RETURNING id, visibility, status").bind(nowS, id),
+    env.DB.prepare("UPDATE submissions SET visibility = 'public', published_at = ?, plays_at = NULL, tops_at = NULL WHERE id = ? RETURNING id, visibility, status").bind(nowS, id),
     env.DB.prepare(
       "INSERT INTO checks (submission_id, queued_at, facts) SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM submissions WHERE id = ? AND visibility = 'public') ON CONFLICT(submission_id) DO UPDATE SET queued_at = excluded.queued_at, facts = excluded.facts, attempts = 0 WHERE checks.verdict IS NULL",
     ).bind(id, nowS, facts, id),
@@ -420,8 +426,9 @@ async function unpublishOwn(env: Env, osuId: number, id: string): Promise<Respon
     return json({ error: "not_found" }, 404);
   }
   const [hidden] = await env.DB.batch<Answer>([
-    env.DB.prepare("UPDATE submissions SET visibility = 'private', plays_at = NULL WHERE id = ? RETURNING id, visibility, status").bind(id),
+    env.DB.prepare("UPDATE submissions SET visibility = 'private', plays_at = NULL, tops_at = NULL, loved_pp = NULL, unranked_pp = NULL WHERE id = ? RETURNING id, visibility, status").bind(id),
     env.DB.prepare("DELETE FROM lost_plays WHERE submission_id = ?").bind(id),
+    env.DB.prepare("DELETE FROM top_plays WHERE submission_id = ?").bind(id),
   ]);
   return json(hidden.results[0] ?? null);
 }
@@ -443,6 +450,7 @@ export async function erase(env: Env, id: string, osuId: number): Promise<void> 
     env.DB.prepare("DELETE FROM checks WHERE submission_id = ?").bind(id),
     env.DB.prepare("DELETE FROM submission_replays WHERE submission_id = ? RETURNING sha256").bind(id),
     env.DB.prepare("DELETE FROM lost_plays WHERE submission_id = ?").bind(id),
+    env.DB.prepare("DELETE FROM top_plays WHERE submission_id = ?").bind(id),
     env.DB.prepare("DELETE FROM submissions WHERE id = ? AND osu_id = ?").bind(id, osuId),
   ]);
   await forgetUnused(

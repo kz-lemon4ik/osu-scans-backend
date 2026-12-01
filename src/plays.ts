@@ -1,6 +1,7 @@
 import { onlinePp, withOnline } from "./counted";
 import type { Env } from "./env";
 import { lostScore } from "./hall";
+import { LATEST } from "./listed";
 import { topMatches } from "./matches";
 import { loadScan } from "./scans";
 import { TOP_ROWS, json, type SavedScan } from "./submissions";
@@ -88,6 +89,10 @@ interface Listed {
 }
 
 export async function plays(env: Env, url: URL): Promise<Response> {
+  const top = url.searchParams.get("top");
+  if (top !== null && top !== "lost") {
+    return topPlays(env, url, top);
+  }
   const offset = Number(url.searchParams.get("offset") ?? "0");
   const limit = Number(url.searchParams.get("limit") ?? String(PAGE));
   const replays = url.searchParams.get("replay") === "1";
@@ -106,5 +111,19 @@ export async function plays(env: Env, url: URL): Promise<Response> {
       username: entry.username,
       place: entry.place > 0 ? entry.place : null,
     })),
+  });
+}
+
+async function topPlays(env: Env, url: URL, kind: string): Promise<Response> {
+  const offset = Number(url.searchParams.get("offset") ?? "0");
+  const limit = Number(url.searchParams.get("limit") ?? String(PAGE));
+  const { results } = await env.DB.prepare(
+    `SELECT p.osu_id, a.username, p.play, COUNT(*) OVER () AS total FROM top_plays p JOIN submissions s ON s.id = p.submission_id JOIN accounts a ON a.osu_id = p.osu_id WHERE p.kind = ? AND s.status = 'verified' AND ${LATEST} ORDER BY p.pp DESC, p.osu_id, p.row LIMIT ? OFFSET ?`,
+  )
+    .bind(kind, Number.isInteger(limit) && limit >= 1 ? Math.min(limit, MAX_PAGE) : PAGE, Number.isInteger(offset) && offset >= 0 ? offset : 0)
+    .all<Pick<Listed, "osu_id" | "username" | "play" | "total">>();
+  return json({
+    total: results[0]?.total ?? 0,
+    rows: results.map((entry) => ({ ...lostScore(JSON.parse(entry.play) as Record<string, unknown>, null), user_id: entry.osu_id, username: entry.username, place: null })),
   });
 }

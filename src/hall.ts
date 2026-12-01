@@ -2,9 +2,11 @@ import { sessionOf } from "./auth";
 import { onlinePp, withOnline } from "./counted";
 import type { Env } from "./env";
 import { topMatches } from "./matches";
+import { LATEST, SHOWN } from "./listed";
 import { loadScan } from "./scans";
 import { MODS, TOP_ROWS, extrasOk, json, keptNumbers, ownList, privately, type SavedScan } from "./submissions";
 import { shownHistory } from "./timeline";
+import { gain, onlineOf, playsOfKind } from "./tops";
 import { GRADES } from "./values";
 
 const PAGE = 50;
@@ -12,10 +14,49 @@ const MAX_PAGE = 100;
 const MAX_IDS = 50;
 const NOTABLE_RANK = 50;
 const NOTABLE = 12;
-const SHOWN = "s.visibility = 'public' AND s.status IN ('unverified', 'verified')";
-const LATEST = `${SHOWN} AND s.id = (SELECT t.id FROM submissions t WHERE t.osu_id = s.osu_id AND t.visibility = 'public' AND t.status IN ('unverified', 'verified') ORDER BY t.created_at DESC, t.id DESC LIMIT 1)`;
-const SHOWN_GAIN = "CASE WHEN ROUND(s.lost_pp, 1) > 0 THEN s.lost_pp ELSE 0 END";
-const HALL = `WITH hall AS (SELECT s.osu_id, a.username, s.made_at, s.status, s.current_pp, s.potential_pp, s.lost_pp, s.lost_ranked, s.global_rank, ROW_NUMBER() OVER (ORDER BY ${SHOWN_GAIN} DESC, s.current_pp DESC, s.created_at ASC, s.id) AS place FROM submissions s JOIN accounts a ON a.osu_id = s.osu_id WHERE ${LATEST})`;
+const zeroed = (column: string) => `CASE WHEN ROUND(s.${column}, 1) > 0 THEN s.${column} ELSE 0 END`;
+const TIE = "s.current_pp DESC, s.created_at ASC, s.id";
+
+const TOPS = {
+  lost: { value: "lost_pp", known: "1", orders: { lost: `${zeroed("lost_pp")} DESC, ${TIE}` } },
+  reworks: { value: "reworks_pp", known: "s.reworks_pp IS NOT NULL", orders: { lost: `s.reworks_pp ASC, ${TIE}`, gained: `s.reworks_pp DESC, ${TIE}` } },
+  loved: { value: "loved_pp", known: "s.loved_pp IS NOT NULL", orders: { lost: `${zeroed("loved_pp")} DESC, ${TIE}` } },
+  unranked: { value: "unranked_pp", known: "s.unranked_pp IS NOT NULL", orders: { lost: `${zeroed("unranked_pp")} DESC, ${TIE}` } },
+} as const;
+
+type Top = keyof typeof TOPS;
+
+function topOf(text: string | null): Top {
+  return text !== null && Object.hasOwn(TOPS, text) ? (text as Top) : "lost";
+}
+
+function hallOf(top: Top, gained: boolean): string {
+  const { value, known, orders } = TOPS[top];
+  const order = gained && "gained" in orders ? orders.gained : orders.lost;
+  return `WITH hall AS (SELECT s.osu_id, a.username, s.made_at, s.status, s.current_pp, s.potential_pp, s.lost_pp, s.lost_ranked, s.global_rank, s.${value} AS value, s.reworks_rough AS rough, ROW_NUMBER() OVER (ORDER BY ${order}) AS place FROM submissions s JOIN accounts a ON a.osu_id = s.osu_id WHERE ${LATEST} AND ${known})`;
+}
+
+const PLACES = `WITH hall AS (SELECT s.osu_id, ${Object.entries(TOPS)
+  .map(([top, { value, known, orders }]) => `s.${value} AS ${top}_value, ROW_NUMBER() OVER (PARTITION BY ${known} ORDER BY ${orders.lost}) AS ${top}_place`)
+  .join(", ")} FROM submissions s WHERE ${LATEST}) SELECT * FROM hall WHERE osu_id = ?`;
+
+const SHOWS: Record<Top, (value: number) => boolean> = {
+  lost: (value) => Math.round(value * 10) > 0,
+  reworks: (value) => Math.round(-value) > 0,
+  loved: (value) => Math.round(value * 10) > 0,
+  unranked: (value) => Math.round(value * 10) > 0,
+};
+
+function placesOf(row: Record<string, number | null> | undefined): Record<Top, number | null> | null {
+  return row
+    ? (Object.fromEntries(
+        (Object.keys(TOPS) as Top[]).map((top) => {
+          const value = row[`${top}_value`];
+          return [top, value !== null && SHOWS[top](value) ? row[`${top}_place`] : null];
+        }),
+      ) as Record<Top, number | null>)
+    : null;
+}
 
 interface Row {
   id: string;
@@ -58,6 +99,8 @@ interface Placed {
   global_rank: number | null;
   place: number;
   total: number;
+  value: number | null;
+  rough: number;
 }
 
 function iso(unixS: unknown): string | null {
@@ -132,7 +175,9 @@ export async function table(env: Env, url: URL): Promise<Response> {
   const notable = url.searchParams.get("notable") === "1";
   const filter = ids !== null ? "WHERE osu_id IN (SELECT value FROM json_each(?))" : notable ? "WHERE status = 'verified' AND global_rank BETWEEN 1 AND ?" : "WHERE ? IS NULL";
   const order = notable ? "global_rank, place" : "place";
-  const { results } = await env.DB.prepare(`${HALL} SELECT *, COUNT(*) OVER () AS total FROM hall ${filter} ORDER BY ${order} LIMIT ? OFFSET ?`)
+  const top = topOf(url.searchParams.get("top"));
+  const hall = hallOf(top, url.searchParams.get("order") === "gained");
+  const { results } = await env.DB.prepare(`${hall} SELECT *, COUNT(*) OVER () AS total FROM hall ${filter} ORDER BY ${order} LIMIT ? OFFSET ?`)
     .bind(ids !== null ? JSON.stringify(ids) : notable ? NOTABLE_RANK : null, notable ? Math.min(page.limit, NOTABLE) : page.limit, page.offset)
     .all<Placed>();
   return json({
@@ -148,6 +193,7 @@ export async function table(env: Env, url: URL): Promise<Response> {
       potential_pp: row.potential_pp,
       global_rank: row.global_rank,
       verified: row.status === "verified",
+      ...(url.searchParams.has("top") ? { value: row.value, rough: top === "reworks" && row.rough === 1 } : {}),
     })),
   });
 }
@@ -213,39 +259,11 @@ function onlineRow(row: Record<string, unknown>): Record<string, unknown> {
   return { ...lostScore(row, null), status: "ranked", place: numberOr(row.place), weight: numberOr(row.weight), weighted: numberOr(row.weighted) };
 }
 
-const TOP_PLAYS = 200;
-const WEIGHT = 0.95;
-
-function weightedSum(pps: number[]): number {
-  return [...pps]
-    .sort((a, b) => b - a)
-    .slice(0, TOP_PLAYS)
-    .reduce((sum, pp, index) => sum + pp * WEIGHT ** index, 0);
+function unrankedGain(scan: SavedScan, extras: Record<string, unknown>[], currentPp: number | null): number | null {
+  return extras.length === 0 || currentPp === null ? null : gain(onlineOf(scan), playsOfKind(extras, "loved"));
 }
 
-function unrankedGain(online: unknown, extras: Record<string, unknown>[], currentPp: number): number | null {
-  if (extras.length === 0 || !Number.isFinite(currentPp)) {
-    return null;
-  }
-  const ranked = (Array.isArray(online) ? online : []).flatMap((value) => {
-    const entry = rowOf(value);
-    const pp = entry ? numberOr(entry.pp) : null;
-    return entry && pp !== null ? [{ map: numberOr(entry.beatmap_id), pp }] : [];
-  });
-  const loved = extras.flatMap((entry) => {
-    const pp = numberOr(entry.pp);
-    return entry.extra === "loved" && pp !== null ? [{ map: numberOr(entry.beatmap_id), pp }] : [];
-  });
-  const best = new Map<string, number>();
-  [...ranked, ...loved].forEach((play, index) => {
-    const key = play.map ? `map${play.map}` : `row${index}`;
-    best.set(key, Math.max(best.get(key) ?? Number.NEGATIVE_INFINITY, play.pp));
-  });
-  const bonus = currentPp - weightedSum(ranked.map((play) => play.pp));
-  return bonus + weightedSum([...best.values()]) - currentPp;
-}
-
-function detail(row: Row, scan: SavedScan | null, page: Page, files: Map<number, string>, place: number | null): Record<string, unknown> {
+function detail(row: Row, scan: SavedScan | null, page: Page, files: Map<number, string>, placed: Record<string, number | null> | undefined): Record<string, unknown> {
   const nowS = Math.floor(Date.now() / 1000);
   const listed = scan ? rowsOf(scan) : [];
   const picked = page.statuses;
@@ -270,13 +288,14 @@ function detail(row: Row, scan: SavedScan | null, page: Page, files: Map<number,
     lost_scores: shownRows.slice(page.offset, page.offset + page.limit).map(({ row: lost, index }) => lostScore(lost, files.get(index) ?? null)),
     total_count: scan ? shownRows.length : row.lost_total,
     verified: row.status === "verified",
-    hall_rank: place,
+    hall_rank: placed?.lost_place ?? null,
+    hall_places: placesOf(placed),
     potential_rank: row.potential_rank,
     include_all: row.include_all === null ? null : row.include_all === 1,
   };
   if (scan && page.offset === 0) {
     const extras = extrasOk(potential.extras, nowS) ? potential.extras : [];
-    (body.summary_stats as Record<string, unknown>).unranked_gain = unrankedGain(potential.online, extras, row.current_pp ?? Number.NaN);
+    (body.summary_stats as Record<string, unknown>).unranked_gain = unrankedGain(scan, extras, row.current_pp);
     if (page.extras) {
       body.extras = extras.map(extraRow);
     } else if (!page.potential) {
@@ -346,7 +365,7 @@ async function shown(env: Env, found: Row | null, page: Page, latest: boolean): 
       return json({ error: "not_found" }, 404);
     }
     if (row.include_all === null) {
-      const kept = keptNumbers(scan);
+      const kept = keptNumbers(scan, Math.floor(Date.now() / 1000));
       row = { ...row, ...kept };
       await env.DB.prepare("UPDATE submissions SET current_accuracy = ?, potential_accuracy = ?, lost_in_top = ?, include_all = ? WHERE id = ? AND include_all IS NULL")
         .bind(kept.current_accuracy, kept.potential_accuracy, kept.lost_in_top, kept.include_all, row.id)
@@ -355,12 +374,12 @@ async function shown(env: Env, found: Row | null, page: Page, latest: boolean): 
   }
   const asked = [
     ...(page.limit > 0 || page.potential ? [env.DB.prepare("SELECT row, sha256 FROM submission_replays WHERE submission_id = ?").bind(row.id)] : []),
-    ...(latest ? [env.DB.prepare(`${HALL} SELECT place FROM hall WHERE osu_id = ?`).bind(row.osu_id)] : []),
+    ...(latest ? [env.DB.prepare(PLACES).bind(row.osu_id)] : []),
   ];
   const answers = asked.length > 0 ? await env.DB.batch<Record<string, unknown>>(asked) : [];
   const files = page.limit > 0 || page.potential ? (answers[0].results as { row: number; sha256: string }[]) : [];
-  const place = latest ? ((answers.at(-1)?.results[0] as { place: number } | undefined)?.place ?? null) : null;
-  return json(detail(row, scan, page, new Map(files.map(({ row: index, sha256 }) => [index, sha256])), place));
+  const placed = latest ? (answers.at(-1)?.results[0] as Record<string, number | null> | undefined) : undefined;
+  return json(detail(row, scan, page, new Map(files.map(({ row: index, sha256 }) => [index, sha256])), placed));
 }
 
 export async function player(env: Env, identifier: string, page: Page, origin: string): Promise<Response> {

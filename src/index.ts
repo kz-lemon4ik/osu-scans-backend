@@ -131,6 +131,17 @@ async function runAll(...stages: (() => Promise<unknown>)[][]): Promise<void> {
   }
 }
 
+function moved(request: Request, env: Env, url: URL): Response | null {
+  const to = url.host === env.MOVED_FROM ? env.SITE_URL : url.host === env.REPLAYS_MOVED_FROM ? env.REPLAYS_ORIGIN : undefined;
+  if (!to) {
+    return null;
+  }
+  const { origin } = new URL(to);
+  return request.method === "GET" || request.method === "HEAD"
+    ? new Response(null, { status: 301, headers: { location: `${origin}${url.pathname}${url.search}` } })
+    : json({ error: "moved", to: origin }, 410);
+}
+
 const KIND_GROUP = `(${KINDS.join("|")})`;
 const PICTURE_PATH = new RegExp(`^/i/(\\d{1,10})/${KIND_GROUP}-([0-9a-f]{12})\\.webp$`);
 const UPLOAD_PATH = new RegExp(`^/api/v1/images/${KIND_GROUP}$`);
@@ -139,6 +150,10 @@ export default {
   async fetch(request, env, ctx): Promise<Response> {
     const url = new URL(request.url);
     const nowS = Math.floor(Date.now() / 1000);
+    const elsewhere = moved(request, env, url);
+    if (elsewhere) {
+      return elsewhere;
+    }
     const file = url.pathname.match(/^\/api\/v1\/replays\/([0-9a-f]{64})$/);
     const picture = url.pathname.match(PICTURE_PATH);
     const replays = env.REPLAYS_ORIGIN ? new URL(env.REPLAYS_ORIGIN) : null;

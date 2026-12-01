@@ -169,10 +169,10 @@ export async function reportStalled(env: Env, nowS: number): Promise<void> {
   const lines: string[] = [];
   if (row?.oldest != null && nowS - row.oldest >= STALLED_S) {
     const hours = Math.floor((nowS - row.oldest) / 3600);
-    lines.push(`Lost Scores: проверки отправок застряли: ждут ${row.waiting}, самая старая опубликована ${hours} ч назад.`);
+    lines.push(`osu! Scans: проверки отправок застряли: ждут ${row.waiting}, самая старая опубликована ${hours} ч назад.`);
   }
   if (row && row.failed > 0) {
-    lines.push(`Lost Scores: проверка не удалась у ${row.failed} опубликованных отправок, они ждут тебя.`);
+    lines.push(`osu! Scans: проверка не удалась у ${row.failed} опубликованных отправок, они ждут тебя.`);
   }
   if (lines.length > 0) {
     await notify(env, lines.join("\n"));

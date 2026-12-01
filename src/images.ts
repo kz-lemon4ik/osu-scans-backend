@@ -176,7 +176,7 @@ export async function servePicture(env: Env, osuId: number, kind: string, tag: s
     "content-security-policy": "default-src 'none'; sandbox",
   };
   if (download) {
-    headers["content-disposition"] = `attachment; filename="lost-scores-${kind}.webp"`;
+    headers["content-disposition"] = `attachment; filename="osu-scans-${kind}.webp"`;
   }
   return new Response(head ? null : object.body, { headers });
 }

@@ -166,7 +166,7 @@ export async function admin(request: Request, env: Env, nowS: number, path: stri
       return json({ error: "forbidden" }, 403);
     }
     if (path === "notify") {
-      const sent = await notify(env, "Lost Scores: тестовая тревога из админки. Раз ты это читаешь, тревоги с сервера доходят.");
+      const sent = await notify(env, "osu! Scans: тестовая тревога из админки. Раз ты это читаешь, тревоги с сервера доходят.");
       await note(env, nowS, osuId, "notify", null, sent ? "sent" : "failed").run();
       return json({ sent });
     }

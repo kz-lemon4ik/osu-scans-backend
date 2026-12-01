@@ -91,18 +91,18 @@ async function claimAlerts(env: Env, nowS: number, paused: boolean): Promise<Cla
   const dollars = Math.floor(cost);
   const due: [string, string][] = [];
   if (usage.bytes >= FREE_BYTES) {
-    due.push(["10gb", `Lost Scores: в R2 уже ${(usage.bytes / GB).toFixed(1)} ГБ, бесплатные 10 ГБ кончились.`]);
+    due.push(["10gb", `osu! Scans: в R2 уже ${(usage.bytes / GB).toFixed(1)} ГБ, бесплатные 10 ГБ кончились.`]);
   }
   if (dollars >= 1) {
     due.push(
-      ...Array.from({ length: dollars }, (_, index): [string, string] => [`usd${index + 1}`, `Lost Scores: хранилище R2 стоит уже ${dollars} $ в месяц.`]),
+      ...Array.from({ length: dollars }, (_, index): [string, string] => [`usd${index + 1}`, `osu! Scans: хранилище R2 стоит уже ${dollars} $ в месяц.`]),
     );
   }
   if (cost >= budget * WARN_SHARE) {
-    due.push(["budget80", `Lost Scores: это 80% бюджета ${budget} $; на ${budget} $ загрузка реплеев встанет на паузу.`]);
+    due.push(["budget80", `osu! Scans: это 80% бюджета ${budget} $; на ${budget} $ загрузка реплеев встанет на паузу.`]);
   }
   if (paused) {
-    due.push(["paused", `Lost Scores: хранилище упёрлось в бюджет ${budget} $ в месяц, новые загрузки реплеев и картинок на паузе; программа держит реплеи в очереди.`]);
+    due.push(["paused", `osu! Scans: хранилище упёрлось в бюджет ${budget} $ в месяц, новые загрузки реплеев и картинок на паузе; программа держит реплеи в очереди.`]);
   }
   const fresh = due.filter(([key]) => !usage.alerted.includes(key));
   if (fresh.length === 0) {

@@ -3,6 +3,9 @@ main = "src/index.ts"
 compatibility_date = "2026-11-01"
 workers_dev = false
 routes = [
+  { pattern = "osu.scans.moe/api/*", zone_name = "scans.moe" },
+  { pattern = "osu.scans.moe/dl/*", zone_name = "scans.moe" },
+  { pattern = "replays.scans.moe", custom_domain = true },
   { pattern = "lost.lemon4ik.kz/api/*", zone_name = "lemon4ik.kz" },
   { pattern = "lost.lemon4ik.kz/dl/*", zone_name = "lemon4ik.kz" },
   { pattern = "replays.lemon4ik.kz", custom_domain = true },
@@ -14,10 +17,12 @@ DAILY_CEILING = "60000"
 ACCOUNT_CEILING = "5000"
 INLINE_CALLS = "10"
 REPLAY_BUDGET_USD = "5"
-SITE_URL = "https://lost.lemon4ik.kz"
+SITE_URL = "https://osu.scans.moe"
 ADMIN_IDS = ""
-REPLAYS_ORIGIN = "https://replays.lemon4ik.kz"
-OSU_REDIRECT_URI = "https://lost.lemon4ik.kz/api/auth/callback"
+REPLAYS_ORIGIN = "https://replays.scans.moe"
+MOVED_FROM = "lost.lemon4ik.kz"
+REPLAYS_MOVED_FROM = "replays.lemon4ik.kz"
+OSU_REDIRECT_URI = "https://osu.scans.moe/api/auth/callback"
 
 [[services]]
 binding = "CHECKER"

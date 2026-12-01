@@ -179,7 +179,7 @@ describe("share pictures", () => {
     expect(served.headers.get("content-disposition")).toBeNull();
     expect(new Uint8Array(await served.arrayBuffer())).toEqual(picture);
     const download = await SELF.fetch(`${url}?download=1`);
-    expect(download.headers.get("content-disposition")).toBe('attachment; filename="lost-scores-badge.webp"');
+    expect(download.headers.get("content-disposition")).toBe('attachment; filename="osu-scans-badge.webp"');
     const path = new URL(url).pathname;
     const elsewhere = await SELF.fetch(`https://api.test${path}`, { redirect: "manual" });
     expect(elsewhere.status).toBe(301);

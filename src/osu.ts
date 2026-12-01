@@ -1,7 +1,7 @@
 import type { Env } from "./env";
 
 export const OSU_ORIGIN = "https://osu.ppy.sh";
-const USER_AGENT = "lost-scores-server";
+const USER_AGENT = "osu-scans-server";
 const TIMEOUT_MS = 10_000;
 
 export interface OsuUser {

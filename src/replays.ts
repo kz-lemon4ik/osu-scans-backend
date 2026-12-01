@@ -2,7 +2,7 @@ import { accountOf, bearerOf, randomToken, sha256Hex } from "./auth";
 import { countPut, pausedFor, takeWrite, warn } from "./budget";
 import type { Env } from "./env";
 import { readBytes } from "./maps";
-import { type ReplayFile, parseReplay } from "./osr";
+import { fromAnotherServer, parseReplay, type ReplayFile } from "./osr";
 import { chunked } from "./gate";
 import { loadScan } from "./scans";
 import { removeObjects } from "./objects";
@@ -87,6 +87,7 @@ function fieldsOf(value: unknown): Record<string, unknown> | null {
 function samePlay(file: ReplayFile, row: Record<string, unknown>): boolean {
   const hits = fieldsOf(row.hits);
   return (
+    !fromAnotherServer(file) &&
     (file.mods & ~RANKED) === 0 &&
     acronymsOf(file.mods) === row.mods &&
     file.beatmap_md5 === row.beatmap_md5 &&

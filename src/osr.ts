@@ -3,6 +3,7 @@ import { lzmaAlone } from "./lzma";
 const TICKS_AT_EPOCH = 621_355_968_000_000_000n;
 const TICKS_PER_SECOND = 10_000_000n;
 const LONG_ID_VERSION = 20_140_721;
+const LEAST_ID_OF_OSU = 1_000_000_000;
 const INT_ID_VERSION = 20_121_008;
 const TARGET_PRACTICE = 1 << 23;
 const OSU_MODE = 0;
@@ -137,6 +138,10 @@ function cursorFrames(text: Uint8Array): boolean {
 function framesOk(frames: Uint8Array): boolean {
   const text = lzmaAlone(frames, MAX_FRAMES_TEXT);
   return text !== null && cursorFrames(text);
+}
+
+export function fromAnotherServer(file: ReplayFile): boolean {
+  return file.version >= LONG_ID_VERSION && file.online_id > 0 && file.online_id < LEAST_ID_OF_OSU;
 }
 
 export function parseReplay(bytes: Uint8Array): ReplayFile | null {

@@ -171,6 +171,17 @@ describe("replays", () => {
     expect(await storedFiles()).toEqual([]);
   });
 
+  it("a replay numbered by another server is refused", async () => {
+    const sent = await submitted();
+    for (const online_id of [1, 85_412_347, 999_999_999]) {
+      const response = await put(sent, 0, replayBytes(replayParts({ online_id })));
+      expect(response.status, String(online_id)).toBe(400);
+      expect(await response.json()).toEqual({ error: "replay_mismatch" });
+    }
+    expect((await put(sent, 0, replayBytes(replayParts({ online_id: 0 })))).status).toBe(200);
+    expect((await put(sent, 0, replayBytes(replayParts({ online_id: 1_000_000_000 })))).status).toBe(200);
+  });
+
   it("only the owner attaches replays, to plays the scan holds, within the size limit", async () => {
     const sent = await submitted(7);
     const foreign = await put({ id: sent.id, headers: await bearer(8) }, 0, file);

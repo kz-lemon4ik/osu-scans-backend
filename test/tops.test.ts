@@ -257,6 +257,37 @@ describe("what Loved and Unranked plays would add", () => {
     await fillTops(env, nowS());
     expect(await state(second)).toEqual(expect.any(Number));
   });
+
+  it("does not count a scan again while nothing about it changed", async () => {
+    await knownMap(1);
+    const id = await publish(1, scanWith(1, { extras: [extra(1, 150)] }));
+    const counted = nowS();
+    await fillTops(env, counted);
+    await fillTops(env, counted + 60);
+    expect(await env.DB.prepare("SELECT tops_at FROM submissions WHERE id = ?").bind(id).first()).toEqual({ tops_at: counted });
+  });
+
+  it("writes nothing into a scan unpublished while it was being counted", async () => {
+    await knownMap(1);
+    const id = await publish(1, scanWith(1, { extras: [extra(1, 150)] }));
+    const headers = await bearer(1);
+    const batch = env.DB.batch.bind(env.DB);
+    const racing = new Proxy(env.DB, {
+      get: (target, key) => {
+        if (key === "batch") {
+          return async (statements: D1PreparedStatement[]) => {
+            await SELF.fetch(`https://api.test/api/v1/submissions/${id}/unpublish`, { method: "POST", headers });
+            return batch(statements);
+          };
+        }
+        const value = Reflect.get(target, key) as unknown;
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    await fillTops({ ...env, DB: racing }, nowS());
+    expect(await env.DB.prepare("SELECT loved_pp, unranked_pp, tops_at FROM submissions WHERE id = ?").bind(id).first()).toEqual({ loved_pp: null, unranked_pp: null, tops_at: null });
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM top_plays WHERE submission_id = ?").bind(id).first<{ n: number }>())?.n).toBe(0);
+  });
 });
 
 describe("the tops of the Hall", () => {

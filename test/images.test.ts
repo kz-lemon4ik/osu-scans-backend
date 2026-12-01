@@ -4,7 +4,7 @@ import { createSession, saveAccount } from "../src/auth";
 import type { Env } from "../src/env";
 import { putPicture, removeFromApp, webpSize } from "../src/images";
 import { sweep } from "../src/sweep";
-import { bearer } from "./helpers";
+import { bearer, storeScan } from "./helpers";
 
 const SITE = "https://site.test";
 
@@ -65,6 +65,7 @@ function extended(width: number, height: number, flags: number, ...more: Uint8Ar
 
 async function player(osuId = 7): Promise<Record<string, string>> {
   await saveAccount(env.DB, { id: osuId, username: `Synthetic${osuId}`, previous_usernames: [] }, Math.floor(Date.now() / 1000));
+  await storeScan(osuId);
   return bearer(osuId);
 }
 
@@ -124,6 +125,19 @@ describe("share pictures", () => {
     expect(webpSize(extended(100, 100, 0, lossless(100, 100).subarray(12)))).toBeNull();
     expect(webpSize(container([header(100, 100, 0)]))).toBeNull();
     expect(webpSize(container([lossless(100, 100).subarray(12), lossless(100, 100).subarray(12)]))).toBeNull();
+  });
+
+  it("takes no picture from an account without a scan", async () => {
+    await saveAccount(env.DB, { id: 9, username: "Newcomer", previous_usernames: [] }, Math.floor(Date.now() / 1000));
+    await storeScan(8);
+    const headers = await bearer(9);
+    const refused = await put("badge", lossless(100, 100), headers);
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toEqual({ error: "no_scan" });
+    expect(await storedKeys()).toEqual([]);
+    expect(await storedBytes()).toBe(0);
+    await storeScan(9, "private");
+    expect((await put("badge", lossless(100, 100), headers)).status).toBe(200);
   });
 
   it("keeps the six pictures of a player and lists them for the site", async () => {

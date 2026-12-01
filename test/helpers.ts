@@ -56,6 +56,14 @@ export async function bearer(osuId: number): Promise<Record<string, string>> {
   return { authorization: `Bearer ${await createSession(env.DB, osuId, "app", Math.floor(Date.now() / 1000))}` };
 }
 
+export async function storeScan(osuId: number, visibility: "public" | "private" = "public"): Promise<void> {
+  await env.DB.prepare(
+    "INSERT INTO submissions (id, osu_id, created_at, made_at, visibility, status, lost_total, lost_ranked, app, formula, data_hash, size) VALUES (?, ?, 1796000000, 1796000000, ?, 'unverified', 0, 0, '7.27.0', '2026.1026.0', ?, 0)",
+  )
+    .bind(`scan-of-${osuId}`, osuId, visibility, `hash-of-${osuId}`)
+    .run();
+}
+
 export function lostRow(id: number) {
   return {
     pp: 200 + id,

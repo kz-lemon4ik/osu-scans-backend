@@ -100,6 +100,9 @@ export async function putPicture(request: Request, env: Env, nowS: number, kind:
   if (await env.DB.prepare("SELECT 1 FROM picture_blocks WHERE osu_id = ?").bind(osuId).first()) {
     return json({ error: "pictures_blocked" }, 403);
   }
+  if (!(await env.DB.prepare("SELECT 1 FROM submissions WHERE osu_id = ? LIMIT 1").bind(osuId).first())) {
+    return json({ error: "no_scan" }, 403);
+  }
   const bytes = await readBytes(request, MAX_PICTURE);
   if (bytes === null) {
     return json({ error: "too_big" }, 413);

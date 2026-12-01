@@ -2,7 +2,7 @@ import { SELF, env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { admin } from "../src/admin";
 import { createSession, saveAccount } from "../src/auth";
-import { bearer, relay, scanOf, webpPicture } from "./helpers";
+import { bearer, relay, scanOf, storeScan, webpPicture } from "./helpers";
 
 const ADMIN = 9901;
 const SITE = "https://site.test";
@@ -175,6 +175,7 @@ describe("admin panel", () => {
   it("removes a player's pictures and stops new ones until the block is lifted", async () => {
     const session = await cookie(ADMIN);
     await saveAccount(env.DB, { id: 21, username: "Pictured", previous_usernames: [] }, nowS());
+    await storeScan(21);
     const player = await bearer(21);
     const upload = () => SELF.fetch("https://api.test/api/v1/images/badge", { method: "PUT", headers: player, body: webpPicture(100, 100) });
     const pictures = async () => (await (await SELF.fetch("https://api.test/api/v1/images/21")).json<{ images: unknown[] }>()).images.length;

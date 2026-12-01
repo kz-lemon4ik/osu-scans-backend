@@ -1,6 +1,7 @@
 import { SELF, env, runDurableObjectAlarm } from "cloudflare:test";
 import { afterEach, describe, expect, it } from "vitest";
 import { gateOf } from "../src/gate";
+import { fillPlays } from "../src/plays";
 import { decisive, fillTops, reworksOf } from "../src/tops";
 import type { SavedScan } from "../src/submissions";
 import { bearer, fakeOsu, lostRow, publish, scanOf, timelineOf } from "./helpers";
@@ -85,6 +86,11 @@ describe("the pp reworks took", () => {
       system.approximate = false;
     }
     expect(of(exact)?.rough).toBe(false);
+    const after = scanWith(1, { reworks: [[880, 900]] });
+    for (const rework of (after.timeline as { reworks: { system: number }[] }).reworks) {
+      rework.system = 1;
+    }
+    expect(of(after)?.rough).toBe(true);
     expect(of(scanWith(1, { reworks: [] }))?.rough).toBe(false);
   });
 
@@ -123,6 +129,14 @@ describe("what Loved and Unranked plays would add", () => {
     const row = await numbers(1);
     expect(row?.loved_pp).toBeCloseTo(200 + 150 * 0.95 + 100 * 0.95 ** 2 - base, 6);
     expect(row?.unranked_pp).toBe(0);
+  });
+
+  it("counts one play of a map, the better one, also against the online top", async () => {
+    await knownMap(900_001);
+    await knownMap(900_002);
+    await publish(1, scanWith(1, { extras: [extra(900_001, 300), extra(900_002, 50)] }));
+    await fillTops(env, nowS());
+    expect((await numbers(1))?.loved_pp).toBeCloseTo(300 + 100 * 0.95 - base, 6);
   });
 
   it("takes graveyard, pending and work in progress maps as unranked", async () => {
@@ -178,7 +192,7 @@ describe("what Loved and Unranked plays would add", () => {
   it("never asks about more than the thousand best plays of a kind", async () => {
     const count = 1_005;
     await env.DB.batch(Array.from({ length: count }, (_, index) => env.DB.prepare("INSERT INTO missing_ids (beatmap_id, checked_at) VALUES (?, ?)").bind(index + 1, index < 1_000 ? nowS() : 0)));
-    await publish(1, scanWith(1, { extras: Array.from({ length: count }, (_, index) => extra(index + 1, 900 - index / 10)) }));
+    await publish(1, scanWith(1, { extras: Array.from({ length: count }, (_, index) => extra(index + 1, 900 - index / 10)).reverse() }));
     await fillTops(env, nowS());
     expect(await numbers(1)).toMatchObject({ loved_pp: 0, tops_at: expect.any(Number) });
   });
@@ -188,6 +202,7 @@ describe("what Loved and Unranked plays would add", () => {
     await publish(1, scanWith(1, { extras: [extra(1, 150)] }));
     await knownMap(2);
     await publish(2, scanWith(2, { extras: [extra(2, 150)] }));
+    await env.DB.prepare("UPDATE submissions SET published_at = published_at - 100 WHERE osu_id = 1").run();
     await fillTops(env, nowS());
     expect(await numbers(1)).toMatchObject({ loved_pp: null, unranked_pp: null, tops_at: null });
     expect((await numbers(2))?.loved_pp).toBeGreaterThan(0);
@@ -214,6 +229,10 @@ describe("what Loved and Unranked plays would add", () => {
     const state = async (id: string) => (await env.DB.prepare("SELECT tops_at FROM submissions WHERE id = ?").bind(id).first<{ tops_at: number | null }>())?.tops_at;
     expect(await state(second)).toEqual(expect.any(Number));
     expect(await state(first)).toBeNull();
+    await SELF.fetch(`https://api.test/api/v1/submissions/${second}/publish`, { method: "POST", headers });
+    expect(await state(second)).toBeNull();
+    await fillTops(env, nowS());
+    expect(await state(second)).toEqual(expect.any(Number));
   });
 });
 
@@ -272,7 +291,7 @@ describe("the tops of the Hall", () => {
       [3, "Player4", 0],
       [4, "Player2", 0],
     ];
-    for (const query of ["", "?top=lost", "?top=nonsense", "?top=lost&order=gained"]) {
+    for (const query of ["", "?top=lost", "?top=nonsense", "?top=constructor", "?top=lost&order=gained"]) {
       const { rows } = await top(query);
       expect(rows.map((row) => [row.place, row.username, row.total_pp_gain]), query).toEqual(expected);
       expect(rows[0].value, query).toBe(query === "" ? undefined : 40);
@@ -354,10 +373,25 @@ describe("the plays of a top", () => {
     expect((await plays("?top=loved")).total).toBe(0);
   });
 
-  it("keeps listing lost plays when no top is named", async () => {
-    await publish(1, scanWith(1, { extras: [extra(1, 300)] }));
-    expect((await plays("")).rows).toEqual([]);
+  it("keeps listing lost plays when no other top is named", async () => {
+    await publish(1, { ...scanWith(1, { extras: [extra(1, 300)] }), lost: [{ ...lostRow(5), status: "loved", pp: 222, kept_pp: 150 }] });
+    await fillPlays(env, nowS());
+    for (const query of ["", "?top=lost"]) {
+      expect((await plays(query)).rows.map((row) => row.pp), query).toEqual([222]);
+    }
     expect((await plays("?top=reworks")).rows).toEqual([]);
+  });
+
+  it("fills them again when the numbers are counted again", async () => {
+    await knownMap(1);
+    await knownMap(2);
+    await publish(1, scanWith(1, { extras: [extra(1, 300), extra(2, 280)] }));
+    await fillTops(env, nowS());
+    expect((await plays("?top=loved")).rows.map((row) => row.pp)).toEqual([300, 280]);
+    await knownMap(1, { status: "graveyard" });
+    await env.DB.prepare("UPDATE submissions SET tops_at = NULL").run();
+    await fillTops(env, nowS());
+    expect((await plays("?top=loved")).rows.map((row) => row.pp)).toEqual([280]);
   });
 });
 

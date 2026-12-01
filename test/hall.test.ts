@@ -317,13 +317,16 @@ describe("hall of fame", () => {
     const nested = { ...without, details: { ...without.details, without: known.firsts_now[0] } };
     const first = { ...known.firsts_now[0], details: { ...details, without: nested, secret: "x" } };
     const loved = { pass: [first], full_combo: [], perfect: [] };
-    const stars = { then: loved, now: loved, then_loved: loved, now_loved: loved, then_unranked: loved, now_unranked: loved, then_strict: loved, then_unranked_strict: loved };
+    const stars = { then: loved, now: loved, then_loved: loved, now_loved: loved, then_unranked: loved, now_unranked: loved, then_strict: loved, now_strict: loved, then_loved_strict: loved, now_loved_strict: loved, then_unranked_strict: loved, now_unranked_strict: loved, then_other: loved, then_other_strict: loved };
     await scanFor(8, scanOf(8, { timeline: { ...known, firsts_then: [first], stars } }));
     const body = await (await SELF.fetch("https://api.test/api/submissions/8")).json<{ history: { firsts_then: unknown[]; stars: Record<string, unknown> } }>();
     const shown = { ...known.firsts_now[0], details: { ...details, without } };
     expect(body.history.firsts_then).toEqual([shown]);
-    expect(Object.keys(body.history.stars).sort()).toEqual(["now", "now_loved", "now_unranked", "then", "then_loved", "then_unranked"]);
-    for (const kind of ["now_loved", "now_unranked", "then_unranked"]) {
+    expect(Object.keys(body.history.stars).sort()).toEqual([
+      "now", "now_loved", "now_loved_strict", "now_strict", "now_unranked", "now_unranked_strict",
+      "then", "then_loved", "then_loved_strict", "then_strict", "then_unranked", "then_unranked_strict",
+    ]);
+    for (const kind of Object.keys(body.history.stars)) {
       expect(body.history.stars[kind], kind).toEqual({ pass: [shown], full_combo: [], perfect: [] });
     }
   });
@@ -333,21 +336,32 @@ describe("hall of fame", () => {
     const known = timelineOf();
     const rows = Array.from({ length: 262 }, (_, index) => ({ ...known.firsts_now[0], milestone: index + 1 }));
     const side = { pass: rows, full_combo: [], perfect: [] };
-    const stars = { then: side, now: side, then_loved: side, now_loved: side, then_unranked: side, now_unranked: side };
+    const stars = { then: side, now: side, then_loved: side, now_loved: side, then_unranked: side, now_unranked: side, then_strict: side, now_strict: side, then_loved_strict: side, now_loved_strict: side, then_unranked_strict: side, now_unranked_strict: side };
     await scanFor(8, scanOf(8, { timeline: { ...known, stars } }));
     const body = await (await SELF.fetch("https://api.test/api/submissions/8")).json<{ history: { stars: Record<string, { pass: { milestone: number }[] }> } }>();
-    for (const kind of ["then", "now", "then_loved", "now_loved", "then_unranked", "now_unranked"]) {
+    expect(Object.keys(body.history.stars).length).toBe(12);
+    for (const kind of Object.keys(body.history.stars)) {
       const shown = body.history.stars[kind].pass.map((first) => first.milestone);
       expect(shown, kind).toEqual(Array.from({ length: 200 }, (_, index) => index + 1));
     }
+  });
+
+  it("reads a list the program left out because it is empty as an empty one", async () => {
+    await account(8, "Halves");
+    const known = timelineOf();
+    const side = { pass: [known.firsts_now[0]], full_combo: [], perfect: [] };
+    const empty = { pass: [], full_combo: [], perfect: [] };
+    await scanFor(8, scanOf(8, { timeline: { ...known, stars: { then: side, now: side, now_unranked: side, then_loved_strict: side } } }));
+    const body = await (await SELF.fetch("https://api.test/api/submissions/8")).json<{ history: { stars: Record<string, unknown> } }>();
+    expect(body.history.stars).toEqual({ then: side, now: side, then_unranked: empty, now_unranked: side, then_loved_strict: side, now_loved_strict: empty });
   });
 
   it("shows no stars of a scan whose list it cannot read", async () => {
     await account(8, "Unreadable");
     const known = timelineOf();
     const side = { pass: [known.firsts_now[0]], full_combo: [], perfect: [] };
-    for (const [index, kind] of ["then_loved", "now_loved", "then_unranked", "now_unranked"].entries()) {
-      const stars = { then: side, now: side, then_loved: side, now_loved: side, then_unranked: side, now_unranked: side, [kind]: { pass: "all" } };
+    for (const [index, kind] of ["then_loved", "now_loved", "then_unranked", "now_unranked", "then_strict", "now_strict", "now_loved_strict", "then_unranked_strict"].entries()) {
+      const stars = { then: side, now: side, then_loved: side, now_loved: side, then_unranked: side, now_unranked: side, then_strict: side, now_strict: side, then_loved_strict: side, now_loved_strict: side, then_unranked_strict: side, now_unranked_strict: side, [kind]: { pass: "all" } };
       await scanFor(8, scanOf(8, { made_at: 1_790_000_100 + index, timeline: { ...known, stars } }));
       const body = await (await SELF.fetch("https://api.test/api/submissions/8")).json<{ history: { stars?: unknown } | null }>();
       expect(body.history?.stars, kind).toBeUndefined();

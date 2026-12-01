@@ -171,6 +171,8 @@ function starSideOf(value: unknown, nowS: number): Fields | null {
   return kinds;
 }
 
+const NO_STARS: Fields = { pass: [], full_combo: [], perfect: [] };
+
 function starsOf(value: unknown, nowS: number): Fields | null {
   const v = objectOf(value);
   const then = v && starSideOf(v.then, nowS);
@@ -179,14 +181,14 @@ function starsOf(value: unknown, nowS: number): Fields | null {
     return null;
   }
   const stars: Fields = { then, now };
-  for (const kind of ["loved", "unranked"]) {
+  for (const kind of ["strict", "loved", "loved_strict", "unranked", "unranked_strict"]) {
     const [before, today] = [v[`then_${kind}`], v[`now_${kind}`]].map((side) => (side === undefined ? undefined : starSideOf(side, nowS)));
     if (before === null || today === null) {
       return null;
     }
-    if (before && today) {
-      stars[`then_${kind}`] = before;
-      stars[`now_${kind}`] = today;
+    if (before || today) {
+      stars[`then_${kind}`] = before ?? NO_STARS;
+      stars[`now_${kind}`] = today ?? NO_STARS;
     }
   }
   return stars;

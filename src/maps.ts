@@ -15,6 +15,7 @@ export interface MapsRequest {
   md5s: string[];
   oddIds: number[];
   oddMd5s: string[];
+  names: boolean;
 }
 
 export interface Lookup {
@@ -46,7 +47,7 @@ export function parseMapsRequest(text: string): MapsRequest | null {
   if (typeof data !== "object" || data === null) {
     return null;
   }
-  const { ids, md5s } = data as Record<string, unknown>;
+  const { ids, md5s, names } = data as Record<string, unknown>;
   if (!Array.isArray(ids) || ids.length > MAX_IDS || !ids.every((id) => Number.isInteger(id))) {
     return null;
   }
@@ -68,7 +69,7 @@ export function parseMapsRequest(text: string): MapsRequest | null {
       oddMd5s.add(md5);
     }
   }
-  return { ids: [...good], md5s: [...hashes], oddIds: [...oddIds], oddMd5s: [...oddMd5s] };
+  return { ids: [...good], md5s: [...hashes], oddIds: [...oddIds], oddMd5s: [...oddMd5s], names: names === true };
 }
 
 export async function readBytes(request: Request, limit: number): Promise<Uint8Array | null> {
@@ -174,7 +175,7 @@ export async function lookUp(db: D1Database, request: MapsRequest, nowS: number)
   return lookup;
 }
 
-export function slim(body: string): string {
+export function slim(body: string, named: boolean): string {
   let map: ReturnType<typeof fieldsOf>;
   try {
     map = fieldsOf(JSON.parse(body));
@@ -190,12 +191,14 @@ export function slim(body: string): string {
     beatmapset_id: map.beatmapset_id,
     checksum: map.checksum,
     status: map.status,
-    ...(set && typeof set.status === "string" ? { beatmapset: { status: set.status, ranked_date: set.ranked_date } } : {}),
+    ...(set && typeof set.status === "string"
+      ? { beatmapset: { status: set.status, ranked_date: set.ranked_date, ...(named && typeof set.artist === "string" && typeof set.title === "string" ? { artist: set.artist, title: set.title } : {}) } }
+      : {}),
   });
 }
 
-export function mapsBody(lookup: Lookup, retryAfter: number | null): string {
-  return `{"beatmaps":[${lookup.bodies.map(slim).join(",")}],"missing_ids":${JSON.stringify(lookup.missingIds)},"missing_md5s":${JSON.stringify(
+export function mapsBody(lookup: Lookup, retryAfter: number | null, named: boolean): string {
+  return `{"beatmaps":[${lookup.bodies.map((body) => slim(body, named)).join(",")}],"missing_ids":${JSON.stringify(lookup.missingIds)},"missing_md5s":${JSON.stringify(
     lookup.missingMd5s,
   )},"pending_ids":${JSON.stringify(lookup.pendingIds)},"pending_md5s":${JSON.stringify(lookup.pendingMd5s)},"retry_after":${JSON.stringify(retryAfter)}}`;
 }

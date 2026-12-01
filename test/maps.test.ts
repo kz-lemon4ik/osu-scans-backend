@@ -46,11 +46,11 @@ function gate() {
   return env.GATE.get(env.GATE.idFromName("osu"));
 }
 
-async function ask(account: number, ids: number[] = [], md5s: string[] = []) {
+async function ask(account: number, ids: number[] = [], md5s: string[] = [], names?: unknown) {
   const response = await SELF.fetch("https://api.test/api/v1/maps", {
     method: "POST",
     headers: { "content-type": "application/json", "cf-connecting-ip": "10.0.0.1", ...(await bearer(account)) },
-    body: JSON.stringify({ ids, md5s }),
+    body: JSON.stringify({ ids, md5s, names }),
   });
   return { status: response.status, body: (await response.json()) as Record<string, unknown> };
 }
@@ -105,6 +105,21 @@ describe("maps", () => {
       { id: 2, beatmapset_id: 20, checksum: md5Of(2), status: "ranked", beatmapset: { status: "ranked", ranked_date: "2015-01-01T00:00:00Z" } },
       { id: 3, beatmapset_id: 30, checksum: md5Of(3), status: "ranked" },
     ]);
+  });
+
+  it("names the sets of the maps when the request asks for names", async () => {
+    osu = osuKnowing(() => true);
+    const full = { ...beatmap(2), beatmapset: { id: 20, title: "Song", artist: "Artist", status: "graveyard", ranked_date: null } };
+    const untitled = { ...beatmap(3), beatmapset: { id: 30, title: 5, artist: "Artist", status: "graveyard", ranked_date: null } };
+    for (const map of [full, untitled]) {
+      await env.DB.prepare("INSERT INTO maps (beatmap_id, md5, status, body, checked_at) VALUES (?, ?, ?, ?, ?)").bind(map.id, md5Of(map.id), "graveyard", JSON.stringify(map), now()).run();
+    }
+    const sets = async (names: unknown) => ((await ask(1, [3], [md5Of(2)], names)).body.beatmaps as { id: number; beatmapset: unknown }[]).sort((a, b) => a.id - b.id).map((map) => map.beatmapset);
+    const plain = { status: "graveyard", ranked_date: null };
+    expect(await sets(true)).toEqual([{ ...plain, artist: "Artist", title: "Song" }, plain]);
+    for (const names of [undefined, false, "yes", 1]) {
+      expect(await sets(names)).toEqual([plain, plain]);
+    }
   });
 
   it("answers a few new maps in the same request when nobody else waits", async () => {

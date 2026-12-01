@@ -97,7 +97,7 @@ async function maps(request: Request, env: Env, gate: DurableObjectStub<import("
     }
     const after = await lookUp(
       env.DB,
-      { ids: lookup.pendingIds, md5s: lookup.pendingMd5s, oddIds: [], oddMd5s: [] },
+      { ids: lookup.pendingIds, md5s: lookup.pendingMd5s, oddIds: [], oddMd5s: [], names: false },
       Math.floor(Date.now() / 1000),
     );
     lookup.bodies.push(...after.bodies);
@@ -107,7 +107,7 @@ async function maps(request: Request, env: Env, gate: DurableObjectStub<import("
     lookup.pendingMd5s = after.pendingMd5s;
     retryAfter = after.pendingIds.length > 0 || after.pendingMd5s.length > 0 ? queued.retryAfter : null;
   }
-  return new Response(mapsBody(lookup, retryAfter), { headers: { "content-type": "application/json" } });
+  return new Response(mapsBody(lookup, retryAfter, parsed.names), { headers: { "content-type": "application/json" } });
 }
 
 async function accountSource(request: Request, env: Env, nowS: number): Promise<string | null> {

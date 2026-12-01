@@ -88,7 +88,7 @@ async function ask(env: Env, body: unknown): Promise<Answer | null> {
 }
 
 async function mapsOf(env: Env, ids: number[], nowS: number): Promise<{ maps: Record<string, MapFacts | null>; pending: number[] }> {
-  const lookup = await lookUp(env.DB, { ids, md5s: [], oddIds: [], oddMd5s: [] }, nowS);
+  const lookup = await lookUp(env.DB, { ids, md5s: [], oddIds: [], oddMd5s: [], names: false }, nowS);
   const maps: Record<string, MapFacts | null> = {};
   for (const body of lookup.bodies) {
     const id = parsed(body)?.id;

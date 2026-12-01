@@ -132,14 +132,12 @@ async function runAll(...stages: (() => Promise<unknown>)[][]): Promise<void> {
 }
 
 function moved(request: Request, env: Env, url: URL): Response | null {
-  const to = url.host === env.MOVED_FROM ? env.SITE_URL : url.host === env.REPLAYS_MOVED_FROM ? env.REPLAYS_ORIGIN : undefined;
-  if (!to) {
-    return null;
+  const reads = request.method === "GET" || request.method === "HEAD";
+  const goTo = (site: string) => new Response(null, { status: 301, headers: { location: `${new URL(site).origin}${url.pathname}${url.search}` } });
+  if (env.REPLAYS_ORIGIN && url.host === env.REPLAYS_MOVED_FROM) {
+    return reads ? goTo(env.REPLAYS_ORIGIN) : json({ error: "not_found" }, 404);
   }
-  const { origin } = new URL(to);
-  return request.method === "GET" || request.method === "HEAD"
-    ? new Response(null, { status: 301, headers: { location: `${origin}${url.pathname}${url.search}` } })
-    : json({ error: "moved", to: origin }, 410);
+  return url.host === env.MOVED_FROM && reads && !request.headers.has("authorization") ? goTo(env.SITE_URL) : null;
 }
 
 const KIND_GROUP = `(${KINDS.join("|")})`;

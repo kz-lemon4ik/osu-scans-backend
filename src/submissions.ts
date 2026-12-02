@@ -151,8 +151,25 @@ function potentialRowOk(value: unknown, nowS: number, places = TOP_ROWS): boolea
   );
 }
 
+function keptOk(row: Record<string, unknown>, nowS: number): boolean {
+  if (row.kept === undefined || row.kept === null) {
+    return true;
+  }
+  const kept = objectOf(row.kept);
+  return (
+    row.lost === true &&
+    kept !== null &&
+    potentialRowOk(kept, nowS, MAX_EXTRAS) &&
+    kept.lost === false &&
+    kept.extra === row.extra &&
+    kept.beatmap_id === row.beatmap_id &&
+    (kept.kept === undefined || kept.kept === null)
+  );
+}
+
 function extraRowOk(value: unknown, nowS: number): boolean {
-  return potentialRowOk(value, nowS, MAX_EXTRAS) && EXTRAS.has(objectOf(value)?.extra as string);
+  const row = objectOf(value);
+  return row !== null && potentialRowOk(row, nowS, MAX_EXTRAS) && EXTRAS.has(row.extra as string) && keptOk(row, nowS);
 }
 
 export function extrasOk(value: unknown, nowS: number): value is Record<string, unknown>[] {

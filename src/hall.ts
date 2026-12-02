@@ -1,6 +1,7 @@
 import { sessionOf } from "./auth";
 import { onlinePp, withOnline } from "./counted";
 import type { Env } from "./env";
+import { fieldsOf } from "./facts";
 import { topMatches } from "./matches";
 import { LATEST, SHOWN } from "./listed";
 import { loadScan } from "./scans";
@@ -252,7 +253,9 @@ function sums(rows: Record<string, unknown>[]): { average_gap: number | null; bi
 }
 
 function extraRow(row: Record<string, unknown>): Record<string, unknown> {
-  return { ...potentialRow(row, null), extra: typeof row.extra === "string" ? row.extra : null };
+  const extra = typeof row.extra === "string" ? row.extra : null;
+  const kept = row.lost === true ? fieldsOf(row.kept) : null;
+  return { ...potentialRow(row, null), extra, kept: kept ? { ...potentialRow(kept, null), extra } : null };
 }
 
 function onlineRow(row: Record<string, unknown>): Record<string, unknown> {

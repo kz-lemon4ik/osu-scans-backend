@@ -131,6 +131,19 @@ describe("what Loved and Unranked plays would add", () => {
     expect(row?.unranked_pp).toBe(0);
   });
 
+  it("counts and lists the play osu! kept where the best one was lost, and nothing for a lost play that names none", async () => {
+    for (const id of [1, 2]) {
+      await knownMap(id);
+    }
+    const kept = extra(1, 150, "loved", { title: "Kept 1" });
+    await publish(1, scanWith(1, { extras: [extra(1, 390, "loved", { lost: true, kept_pp: 150, kept }), extra(2, 380, "loved", { lost: true, kept_pp: 120 })] }));
+    await fillTops(env, nowS());
+    await fillTops(env, nowS());
+    expect((await numbers(1))?.loved_pp).toBeCloseTo(200 + 150 * 0.95 + 100 * 0.95 ** 2 - base, 6);
+    const listed = await (await SELF.fetch("https://api.test/api/plays?top=loved")).json<{ rows: Record<string, unknown>[] }>();
+    expect(listed.rows.map((row) => [row.title, row.pp])).toEqual([["Kept 1", 150]]);
+  });
+
   it("counts one play of a map, the better one, also against the online top", async () => {
     await knownMap(900_001);
     await knownMap(900_002);

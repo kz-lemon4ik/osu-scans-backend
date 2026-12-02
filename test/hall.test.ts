@@ -244,6 +244,30 @@ describe("hall of fame", () => {
     expect(await gain("")).toBeNull();
   });
 
+  it("counts and lists the play osu! kept in place of a lost Unranked PP play, and only one that fits it", async () => {
+    await account(8, "Keeper");
+    const extra = { ...lostRow(5), place: 1, weight: 0, weighted: 0, pp: 230, lost: false, kept_pp: null, status: "loved", extra: "loved", beatmap_id: 5 };
+    const kept = { ...extra, pp: 150, title: "Kept 5" };
+    const pink = { ...extra, lost: true, kept_pp: 150, kept: { ...kept, secret: "x" } };
+    const potential = { current_pp: 1000, potential_pp: 1000, global_rank: 500, lost_in_top: 0, rows: [], online: [{ place: 1, pp: 190, weight: 1, weighted: 190, beatmap_id: 1 }], extras: [pink] };
+    type Page = { extras: Record<string, unknown>[]; extras_count: number; summary_stats: { unranked_gain: number | null } };
+    const page = async () => (await SELF.fetch("https://api.test/api/submissions/8?with=potential,extras")).json<Page>();
+    await scanFor(8, scanOf(8, { potential }));
+    const body = await page();
+    expect(body.summary_stats.unranked_gain).toBeCloseTo(150 * 0.95, 6);
+    expect(body.extras[0]).toMatchObject({ pp: 230, lost: true, kept: { pp: 150, title: "Kept 5", lost: false, extra: "loved" } });
+    expect(body.extras[0].kept).not.toHaveProperty("secret");
+    const odd = [{ ...pink, kept: { ...kept, extra: "unranked" } }, { ...pink, kept: { ...kept, lost: true } }, { ...pink, kept: { ...kept, pp: -1 } }, { ...pink, kept: "kept" }, { ...extra, kept }, { ...pink, kept: { ...kept, beatmap_id: 6 } }];
+    for (const [index, row] of odd.entries()) {
+      await scanFor(8, scanOf(8, { made_at: 1_790_000_001 + index, potential: { ...potential, extras: [row] } }));
+      expect((await page()).extras_count ?? 0, JSON.stringify(row.kept)).toBe(0);
+    }
+    await scanFor(8, scanOf(8, { made_at: 1_790_000_100, potential: { ...potential, extras: [{ ...pink, kept: undefined }] } }));
+    const bare = await page();
+    expect(bare.extras[0]).toMatchObject({ pp: 230, lost: true, kept: null });
+    expect(bare.summary_stats.unranked_gain).toBe(0);
+  });
+
   it("shows the milestones, reworks and every play osu! does not count of a published scan and nothing it does not know", async () => {
     await account(8, "Historian");
     const extra = { ...lostRow(5), place: 1, weight: 0, weighted: 0, pp: 230, lost: false, kept_pp: null, status: "loved", extra: "loved", secret: "x" };

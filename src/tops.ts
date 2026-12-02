@@ -79,7 +79,10 @@ export function believable(online: OnlinePlay[], extras: ExtraPlay[]): ExtraPlay
 
 export function playsOfKind(rows: Fields[], kind: Kind): ExtraPlay[] {
   return rows
-    .flatMap((row) => (row.extra === kind && finite(row.beatmap_id) && row.beatmap_id > 0 && finite(row.pp) ? [{ map: row.beatmap_id, pp: row.pp, kind, row }] : []))
+    .flatMap((value) => {
+      const row = value.lost === true ? fieldsOf(value.kept) : value;
+      return row && row.extra === kind && finite(row.beatmap_id) && row.beatmap_id > 0 && finite(row.pp) ? [{ map: row.beatmap_id, pp: row.pp, kind, row }] : [];
+    })
     .sort((a, b) => b.pp - a.pp)
     .slice(0, CONSIDERED);
 }

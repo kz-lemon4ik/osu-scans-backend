@@ -5,7 +5,7 @@ import { readBytes } from "./maps";
 import { removeObjects } from "./objects";
 import { json } from "./submissions";
 
-export const KINDS = ["badge", "lost", "potential", "milestones", "account", "stars"] as const;
+export const KINDS = ["badge", "lost", "potential", "unranked", "milestones", "account", "stars"] as const;
 export type Kind = (typeof KINDS)[number];
 
 const MAX_PICTURE = 4 * 1024 * 1024;

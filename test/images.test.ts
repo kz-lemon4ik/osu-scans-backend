@@ -140,9 +140,9 @@ describe("share pictures", () => {
     expect((await put("badge", lossless(100, 100), headers)).status).toBe(200);
   });
 
-  it("keeps the six pictures of a player and lists them for the site", async () => {
+  it("keeps the seven pictures of a player and lists them for the site", async () => {
     const headers = await player();
-    for (const [kind, width] of [["milestones", 1960], ["stars", 1960], ["account", 1960], ["badge", 960], ["lost", 1600], ["potential", 1600]] as const) {
+    for (const [kind, width] of [["milestones", 1960], ["stars", 1960], ["account", 1960], ["unranked", 1960], ["badge", 960], ["lost", 1600], ["potential", 1600]] as const) {
       const response = await put(kind, lossless(width, 2400), headers);
       expect(response.status, kind).toBe(200);
       const body = await response.json<{ url: string; page: string }>();
@@ -155,12 +155,13 @@ describe("share pictures", () => {
       ["badge", 960, 2400],
       ["lost", 1600, 2400],
       ["potential", 1600, 2400],
+      ["unranked", 1960, 2400],
       ["milestones", 1960, 2400],
       ["account", 1960, 2400],
       ["stars", 1960, 2400],
     ]);
-    expect(await storedKeys()).toHaveLength(6);
-    expect(await storedBytes()).toBe(64 * 6);
+    expect(await storedKeys()).toHaveLength(7);
+    expect(await storedBytes()).toBe(64 * 7);
     const served = await SELF.fetch(shown.images[3].url);
     expect(served.status).toBe(200);
   });

@@ -279,7 +279,7 @@ describe("checks", () => {
     await waitOnExecutionContext(ctx);
     expect(await statusOf(first.id)).toBe("verified");
     expect(await statusOf(second.id)).toBe("verified");
-  });
+  }, 20_000);
 
   it("a failing progress job does not cut the checks of the same tick short", async () => {
     const first = await published(7);

@@ -4,7 +4,8 @@ import { accountOf, bearerOf } from "./auth";
 import { MAX_BODY, lookUp, mapsBody, parseMapsRequest, readLimited } from "./maps";
 import { callback, logout, preflight, redeem, startAppLogin, startLogin, whoAmI } from "./login";
 import { reportStalled, runChecks } from "./checks";
-import { attach, serve } from "./replays";
+import { attach, attachOnSite, serve } from "./replays";
+import { oneScan, scanState, startScan } from "./browser";
 import { KINDS, type Kind, listPictures, putPicture, removeFromApp, removeFromSite, servePicture } from "./images";
 import { listOwn, ownOnSite, removeOwn, setVisibility, submit } from "./submissions";
 import { one, ownForSite, pageOf, player, table } from "./hall";
@@ -17,6 +18,7 @@ import { checkFormula } from "./formula";
 import { agree } from "./terms";
 import { DAILY, sweep } from "./sweep";
 import { crawlCatalog } from "./catalog";
+import { expire } from "./scanning";
 
 export { OsuGate } from "./gate";
 
@@ -234,6 +236,22 @@ export default {
       }
       return request.method === "DELETE" ? ownOnSite(request, env, nowS, id, "delete") : json({ error: "method_not_allowed" }, 405, { allow: "DELETE" });
     }
+    if (url.pathname === "/api/user/browser-scans") {
+      if (request.method === "POST") {
+        return startScan(request, env, nowS, ctx);
+      }
+      return request.method === "GET" ? scanState(request, env, nowS) : json({ error: "method_not_allowed" }, 405, { allow: "GET, POST" });
+    }
+    const browserScan = url.pathname.match(/^\/api\/user\/browser-scans\/([A-Za-z0-9_-]{22})$/);
+    if (browserScan) {
+      return request.method === "GET" ? oneScan(request, env, nowS, browserScan[1]) : json({ error: "method_not_allowed" }, 405, { allow: "GET" });
+    }
+    const siteReplay = url.pathname.match(/^\/api\/user\/submissions\/([A-Za-z0-9_-]{22})\/replays\/(\d{1,5})$/);
+    if (siteReplay) {
+      return request.method === "PUT"
+        ? attachOnSite(request, env, nowS, siteReplay[1], Number(siteReplay[2]), ctx)
+        : json({ error: "method_not_allowed" }, 405, { allow: "PUT" });
+    }
     const single = url.pathname.match(/^\/api\/submission\/([A-Za-z0-9_-]{22})$/);
     if (single) {
       return request.method === "GET" ? one(request, env, nowS, single[1], pageOf(url)) : json({ error: "method_not_allowed" }, 405, { allow: "GET" });
@@ -323,7 +341,7 @@ export default {
       controller.cron === DAILY
         ? runAll([() => sweep(env, nowS), () => reportStalled(env, nowS), () => checkFormula(env, nowS)])
         : runAll(
-            [() => runChecks(env, nowS), () => fillPlays(env, nowS), () => fillTops(env, nowS)],
+            [() => runChecks(env, nowS), () => fillPlays(env, nowS), () => fillTops(env, nowS), () => expire(env, nowS)],
             [() => trackProgress(env, nowS).then(() => checkProgress(env, nowS))],
             [() => crawlCatalog(env)],
           ),

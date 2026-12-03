@@ -1,4 +1,4 @@
-import { accountOf, bearerOf, randomToken, sha256Hex } from "./auth";
+import { accountOf, bearerOf, randomToken, settings, sha256Hex, webSessionOf } from "./auth";
 import { countPut, pausedFor, takeWrite, warn } from "./budget";
 import type { Env } from "./env";
 import { readBytes } from "./maps";
@@ -101,7 +101,7 @@ function samePlay(file: ReplayFile, row: Record<string, unknown>): boolean {
   );
 }
 
-async function namesOf(db: D1Database, osuId: number): Promise<string[]> {
+export async function namesOf(db: D1Database, osuId: number): Promise<string[]> {
   const account = await db.prepare("SELECT username, previous_names FROM accounts WHERE osu_id = ?").bind(osuId).first<{ username: string; previous_names: string }>();
   if (!account) {
     return [];
@@ -127,7 +127,25 @@ export async function forgetUnused(env: Env, files: string[]): Promise<void> {
 }
 
 export async function attach(request: Request, env: Env, nowS: number, id: string, row: number, ctx: ExecutionContext): Promise<Response> {
-  const osuId = await accountOf(bearerOf(request), env.DB, nowS);
+  return attachAs(await accountOf(bearerOf(request), env.DB, nowS), request, env, nowS, id, row, ctx);
+}
+
+export async function attachOnSite(request: Request, env: Env, nowS: number, id: string, row: number, ctx: ExecutionContext): Promise<Response> {
+  if (request.headers.get("origin") !== settings(env).site || request.headers.has("authorization")) {
+    return Response.json({ error: "forbidden" }, { status: 403 });
+  }
+  return attachAs(await webSessionOf(request, env.DB, nowS), request, env, nowS, id, row, ctx);
+}
+
+async function attachAs(
+  osuId: number | null,
+  request: Request,
+  env: Env,
+  nowS: number,
+  id: string,
+  row: number,
+  ctx: ExecutionContext,
+): Promise<Response> {
   if (osuId === null) {
     return Response.json({ error: "login_required" }, { status: 401 });
   }

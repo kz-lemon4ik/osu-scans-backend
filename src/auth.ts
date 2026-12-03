@@ -75,13 +75,13 @@ export async function accountOf(token: string | null, db: D1Database, nowS: numb
   }
   const hash = await sha256Hex(token);
   const row = await db
-    .prepare("SELECT osu_id, expires_at FROM sessions WHERE token_hash = ?")
+    .prepare("SELECT osu_id, kind, expires_at FROM sessions WHERE token_hash = ?")
     .bind(hash)
-    .first<{ osu_id: number; expires_at: number }>();
+    .first<{ osu_id: number; kind: string; expires_at: number }>();
   if (!row || row.expires_at <= nowS) {
     return null;
   }
-  if (row.expires_at < nowS + SESSION_S - RENEW_S) {
+  if (row.kind !== "scan" && row.expires_at < nowS + SESSION_S - RENEW_S) {
     await db.prepare("UPDATE sessions SET expires_at = ? WHERE token_hash = ?").bind(nowS + SESSION_S, hash).run();
   }
   return row.osu_id;

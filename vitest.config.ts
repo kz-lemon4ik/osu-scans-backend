@@ -25,6 +25,7 @@ export default defineConfig(async () => {
           serviceBindings: {
             CHECKER: () => Response.json({ verdict: "passed", notes: [] }),
             TGBOT: () => Response.json({ ok: true }),
+            SCANNER: () => Response.json({ kicked: true }),
           },
         },
       }),

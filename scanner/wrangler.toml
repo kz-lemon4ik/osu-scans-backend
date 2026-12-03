@@ -1,0 +1,43 @@
+name = "osu-scans-scanner"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+workers_dev = false
+
+[vars]
+SITE_URL = "https://osu.scans.moe"
+DUMPS_ORIGIN = "https://data.ppy.sh"
+SLOTS = "s0,s1"
+
+[[containers]]
+class_name = "ScanBox"
+image = "./box/Dockerfile"
+max_instances = 3
+instance_type = "standard-3"
+
+[[durable_objects.bindings]]
+name = "BOX"
+class_name = "ScanBox"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["ScanBox"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "lost-scores"
+database_id = "00000000-0000-0000-0000-000000000000"
+
+[[r2_buckets]]
+binding = "SUBMISSIONS"
+bucket_name = "lost-scores-submissions"
+
+[[r2_buckets]]
+binding = "LIBRARY"
+bucket_name = "lost-scores-dumps"
+
+[[services]]
+binding = "API"
+service = "lost-scores-api"
+
+[triggers]
+crons = ["* * * * *"]

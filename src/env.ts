@@ -7,6 +7,7 @@ export interface Env {
   RELEASES: R2Bucket;
   CHECKER: Fetcher;
   TGBOT: Fetcher;
+  SCANNER: Fetcher;
   NOTIFY_SECRET: string;
   REPLAY_BUDGET_USD: string;
   OSU_RATE_PER_MINUTE: string;

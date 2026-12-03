@@ -284,7 +284,7 @@ async function sameScan(db: D1Database, osuId: number, hash: string): Promise<An
     .first<Answer>();
 }
 
-async function waitOf(db: D1Database, osuId: number, nowS: number): Promise<number> {
+export async function waitOf(db: D1Database, osuId: number, nowS: number): Promise<number> {
   const oldest = await db
     .prepare("SELECT at FROM submission_log WHERE osu_id = ? AND at > ? ORDER BY at DESC LIMIT 1 OFFSET ?")
     .bind(osuId, nowS - HOUR_S, PER_HOUR - 1)

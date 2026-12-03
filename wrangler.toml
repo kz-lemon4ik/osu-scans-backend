@@ -32,6 +32,10 @@ service = "lost-scores-checker"
 binding = "TGBOT"
 service = "telegram-bot"
 
+[[services]]
+binding = "SCANNER"
+service = "osu-scans-scanner"
+
 [triggers]
 crons = ["* * * * *", "17 4 * * *"]
 

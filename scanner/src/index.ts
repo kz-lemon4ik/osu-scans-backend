@@ -7,7 +7,7 @@ interface Env extends ScanStore {
   BOX: DurableObjectNamespace<ScanBox>;
   LIBRARY: R2Bucket;
   API: Fetcher;
-  SITE_URL: string;
+  API_ORIGIN: string;
   DUMPS_ORIGIN: string;
   SLOTS: string;
 }
@@ -119,7 +119,7 @@ ScanBox.outboundByHost = {
   "library.scans": (request: Request, env: Env) => library(request, env),
   "api.scans": (request: Request, env: Env) => {
     const url = new URL(request.url);
-    return env.API.fetch(new Request(new URL(`${url.pathname}${url.search}`, env.SITE_URL), request));
+    return env.API.fetch(new Request(new URL(`${url.pathname}${url.search}`, env.API_ORIGIN), request));
   },
   "ppy.dumps": (request: Request, env: Env) => {
     const path = new URL(request.url).pathname;

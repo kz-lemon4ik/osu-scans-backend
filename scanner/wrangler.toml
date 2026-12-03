@@ -4,7 +4,7 @@ compatibility_date = "2026-12-01"
 workers_dev = false
 
 [vars]
-SITE_URL = "https://osu.scans.moe"
+API_ORIGIN = "https://osu.scans.moe"
 DUMPS_ORIGIN = "https://data.ppy.sh"
 SLOTS = "s0,s1"
 

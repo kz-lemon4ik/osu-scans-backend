@@ -178,5 +178,9 @@ describe("browser scans", () => {
     const sent = await put({ cookie, origin: SITE });
     expect(sent.status).toBe(200);
     expect(await sent.json()).toHaveProperty("sha256");
+    await env.DB.prepare("INSERT INTO browser_scans (id, osu_id, created_at, terms, size, state, submission_id, replays) VALUES ('scan-with-replays-xx', 7, ?, ?, 1, 'done', ?, ?)")
+      .bind(nowS(), TERMS_VERSION, submission, JSON.stringify([{ row: 0, file: "a.osr" }, { row: 1, file: "b.osr" }]))
+      .run();
+    expect(await (await state(cookie)).json()).toMatchObject({ scan: { replays: [{ row: 0 }, { row: 1 }], sent: [0] } });
   });
 });

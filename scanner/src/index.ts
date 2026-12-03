@@ -10,6 +10,7 @@ interface Env extends ScanStore {
   API_ORIGIN: string;
   DUMPS_ORIGIN: string;
   SLOTS: string;
+  LOCAL_BOX?: string;
 }
 
 interface Building {
@@ -32,7 +33,7 @@ const nowS = () => Math.floor(Date.now() / 1000);
 
 export class ScanBox extends Container<Env> {
   defaultPort = 8080;
-  sleepAfter = "5m";
+  sleepAfter = "3m";
   enableInternet = true;
 }
 
@@ -114,12 +115,13 @@ async function library(request: Request, env: Env): Promise<Response> {
   return new Response("refused", { status: 405 });
 }
 
-ScanBox.outboundByHost = {
+const HOSTS: Record<string, (request: Request, env: Env) => Promise<Response> | Response> = {
   "jobs.scans": (request: Request, env: Env) => jobs(request, env),
   "library.scans": (request: Request, env: Env) => library(request, env),
   "api.scans": (request: Request, env: Env) => {
     const url = new URL(request.url);
-    return env.API.fetch(new Request(new URL(`${url.pathname}${url.search}`, env.API_ORIGIN), request));
+    const forwarded = new Request(new URL(`${url.pathname}${url.search}`, env.API_ORIGIN), request);
+    return env.LOCAL_BOX ? fetch(forwarded) : env.API.fetch(forwarded);
   },
   "ppy.dumps": (request: Request, env: Env) => {
     const path = new URL(request.url).pathname;
@@ -130,6 +132,16 @@ ScanBox.outboundByHost = {
   },
 };
 
+ScanBox.outboundByHost = HOSTS;
+
+function box(env: Env, name: string, request: Request): Promise<Response> {
+  if (env.LOCAL_BOX) {
+    const url = new URL(request.url);
+    return fetch(new Request(`${env.LOCAL_BOX}${url.pathname}`, request));
+  }
+  return getContainer(env.BOX, name).fetch(request);
+}
+
 function slotsOf(env: Env): string[] {
   return env.SLOTS.split(",")
     .map((slot) => slot.trim())
@@ -138,7 +150,7 @@ function slotsOf(env: Env): string[] {
 
 async function boxState(env: Env, name: string): Promise<Record<string, unknown> | null> {
   try {
-    const answer = await getContainer(env.BOX, name).fetch(new Request("http://box/"));
+    const answer = await box(env, name, new Request("http://box/"));
     return answer.ok ? await answer.json() : null;
   } catch {
     return null;
@@ -166,9 +178,9 @@ async function dispatch(env: Env, now: number): Promise<void> {
     if (!job) {
       return;
     }
-    const started = await getContainer(env.BOX, slot)
-      .fetch(new Request("http://box/run", { method: "POST", body: JSON.stringify(job), headers: { "content-type": "application/json" } }))
-      .catch(() => null);
+    const started = await box(env, slot, new Request("http://box/run", { method: "POST", body: JSON.stringify(job), headers: { "content-type": "application/json" } })).catch(
+      () => null,
+    );
     if (started?.status !== 202) {
       await giveBack(env, job.id);
       return;
@@ -187,15 +199,15 @@ async function newestDump(env: Env): Promise<string | null> {
 
 async function tendLibrary(env: Env, now: number, look: boolean): Promise<void> {
   const building = await env.LIBRARY.get(BUILDING).then((object) => (object ? object.json<Building>() : null));
+  const meta = await env.LIBRARY.get(META).then((object) => (object ? object.json<{ dump: string }>() : null));
   if (building && now - building.since < BUILD_LIMIT_S) {
     const state = await boxState(env, BUILDER);
     if (state?.state === "running" || (state?.state !== "failed" && now - building.since < 600) || !look) {
       return;
     }
-  } else if (!look) {
+  } else if (!look && meta) {
     return;
   }
-  const meta = await env.LIBRARY.get(META).then((object) => (object ? object.json<{ dump: string }>() : null));
   const dump = await newestDump(env);
   if (!dump || meta?.dump === dump) {
     if (building) {
@@ -203,9 +215,9 @@ async function tendLibrary(env: Env, now: number, look: boolean): Promise<void> 
     }
     return;
   }
-  const started = await getContainer(env.BOX, BUILDER)
-    .fetch(new Request("http://box/library", { method: "POST", body: JSON.stringify({ dump }), headers: { "content-type": "application/json" } }))
-    .catch(() => null);
+  const started = await box(env, BUILDER, new Request("http://box/library", { method: "POST", body: JSON.stringify({ dump }), headers: { "content-type": "application/json" } })).catch(
+    () => null,
+  );
   if (started?.status === 202) {
     await env.LIBRARY.put(BUILDING, JSON.stringify({ dump, since: now } satisfies Building));
   }
@@ -214,6 +226,10 @@ async function tendLibrary(env: Env, now: number, look: boolean): Promise<void> 
 export default {
   async fetch(request, env, ctx): Promise<Response> {
     const url = new URL(request.url);
+    const local = env.LOCAL_BOX ? url.pathname.match(/^\/__box\/([a-z.]+)(\/.*)$/) : null;
+    if (local && HOSTS[local[1]]) {
+      return HOSTS[local[1]](new Request(`http://${local[1]}${local[2]}${url.search}`, request), env);
+    }
     if (url.host !== "scanner" || request.method !== "POST" || url.pathname !== "/kick") {
       return new Response("not found", { status: 404 });
     }

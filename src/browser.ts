@@ -33,6 +33,12 @@ async function view(env: Env, row: Row): Promise<Record<string, unknown>> {
             .first<{ ahead: number }>()
         )?.ahead ?? 0) + 1
       : null;
+  const sent =
+    row.submission_id && row.replays
+      ? (await env.DB.prepare("SELECT row FROM submission_replays WHERE submission_id = ? ORDER BY row").bind(row.submission_id).all<{ row: number }>()).results.map(
+          (link) => link.row,
+        )
+      : [];
   return {
     id: row.id,
     state: row.state,
@@ -44,6 +50,7 @@ async function view(env: Env, row: Row): Promise<Record<string, unknown>> {
     warning: row.state === "done" ? row.error : null,
     submission_id: row.submission_id,
     replays: row.replays ? JSON.parse(row.replays) : [],
+    sent,
     created_at: row.created_at,
   };
 }

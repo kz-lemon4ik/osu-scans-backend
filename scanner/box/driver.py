@@ -265,10 +265,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if STATE["state"] == "running":
                 return self.answer(409, {"error": "busy", "job": STATE["job"]})
             if self.path == "/run" and valid(body):
+                STATE.clear()
                 STATE.update(state="running", job=body["id"], started=time.time())
                 threading.Thread(target=run, args=(body,), daemon=True).start()
                 return self.answer(202, {"job": body["id"]})
             if self.path == "/library" and isinstance(body, dict) and re.match(r"^\d{4}_\d{2}_\d{2}$", str(body.get("dump"))):
+                STATE.clear()
                 STATE.update(state="running", job="library", started=time.time())
                 threading.Thread(target=library, args=(body["dump"],), daemon=True).start()
                 return self.answer(202, {"job": "library"})

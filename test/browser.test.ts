@@ -1,7 +1,8 @@
-import { SELF, env } from "cloudflare:test";
+import { SELF, createExecutionContext, env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { accountOf, createSession, saveAccount } from "../src/auth";
-import { MAX_BUNDLE, MAX_QUEUED, TERMS_VERSION } from "../src/browser";
+import { MAX_BUNDLE, MAX_QUEUED, TERMS_VERSION, startScan } from "../src/browser";
+import type { Env } from "../src/env";
 import { KEEP_S, STALE_S, START_WITHIN_S, bundleKey, claim, expire, finish, giveBack, outcomeOf, report } from "../src/scanning";
 import { bearer, scanOf } from "./helpers";
 import { replayBytes, replayParts } from "./osr-builder";
@@ -57,6 +58,8 @@ describe("browser scans", () => {
     expect((await start(cookie, bundle, null)).status).toBe(400);
     expect((await start(cookie, bundle, "2026-11-20")).status).toBe(400);
     expect((await start(cookie, new TextEncoder().encode("not gzip at all, really"))).status).toBe(400);
+    expect((await start(cookie, Uint8Array.from(bundle, (byte, index) => (index === 0 ? 0 : byte)))).status).toBe(400);
+    expect((await start(cookie, Uint8Array.from(bundle, (byte, index) => (index === 1 ? 0 : byte)))).status).toBe(400);
     expect(await scans()).toEqual([]);
     const started = await start(cookie);
     expect(started.status).toBe(202);
@@ -72,6 +75,35 @@ describe("browser scans", () => {
     expect(seen).toMatchObject({ agreed: true, scan: { id: scan.id, state: "queued" } });
     expect((await SELF.fetch(`https://api.test/api/user/browser-scans/${scan.id}`, { headers: { cookie: await player(8) } })).status).toBe(404);
     expect(await (await SELF.fetch(`https://api.test/api/user/browser-scans/${scan.id}`, { headers: { cookie } })).json()).toMatchObject({ id: scan.id });
+  });
+
+  it("a scan queued by a racing request leaves no upload behind", async () => {
+    const cookie = await player();
+    const racing = new Proxy(env.DB, {
+      get(target, key) {
+        if (key !== "prepare") {
+          const value: unknown = Reflect.get(target, key, target);
+          return typeof value === "function" ? value.bind(target) : value;
+        }
+        return (sql: string) => {
+          const statement = target.prepare(sql);
+          if (!sql.includes("COUNT(*) AS count FROM browser_scans")) {
+            return statement;
+          }
+          return {
+            first: async () => {
+              await target.prepare("INSERT INTO browser_scans (id, osu_id, created_at, terms, size, state) VALUES ('racing-request-xxxxxx', 7, ?, ?, 1, 'queued')").bind(nowS(), TERMS_VERSION).run();
+              return statement.first();
+            },
+          };
+        };
+      },
+    });
+    const request = new Request(`https://api.test/api/user/browser-scans?terms=${TERMS_VERSION}`, { method: "POST", headers: { cookie, origin: SITE }, body: bundle });
+    const answer = await startScan(request, { ...env, DB: racing } as Env, nowS(), createExecutionContext());
+    expect(answer.status).toBe(409);
+    expect((await env.SUBMISSIONS.list({ prefix: "browser/" })).objects).toHaveLength(0);
+    expect((await scans()).map((row) => row.id)).toEqual(["racing-request-xxxxxx"]);
   });
 
   it("the hourly limit, a full queue and a huge upload are refused before anything is kept", async () => {

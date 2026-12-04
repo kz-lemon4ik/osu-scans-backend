@@ -30,7 +30,7 @@ export async function checkFormula(env: Env, nowS: number): Promise<void> {
   }
   const sent = await notify(
     env,
-    `osu! Scans: osu! перешла на формулу pp ${version}, программа считает по ${FORMULA}. Обнови форк rosu-pp, сверь его на стенде и выпусти программу с новой формулой.`,
+    `osu!Scans: osu! перешла на формулу pp ${version}, программа считает по ${FORMULA}. Обнови форк rosu-pp, сверь его на стенде и выпусти программу с новой формулой.`,
   );
   if (sent) {
     await env.DB.prepare("INSERT INTO notices (key, at) VALUES (?, ?) ON CONFLICT DO NOTHING").bind(key, nowS).run();

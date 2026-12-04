@@ -85,9 +85,9 @@ async function alertSpend(env: Env, nowS: number, paused: boolean): Promise<void
   const spent = (await env.DB.prepare("SELECT usd FROM browser_spend WHERE month = ?").bind(monthOf(nowS)).first<{ usd: number }>())?.usd ?? 0;
   const lines = [
     spent >= budget * WARN_SHARE
-      ? await claimAlert(env, nowS, "budget80", `osu! Scans: сканы на сайте потратили около ${spent.toFixed(2)} $ из ${budget} $ в этом месяце; на ${budget} $ они встанут на паузу до 1-го числа.`)
+      ? await claimAlert(env, nowS, "budget80", `osu!Scans: сканы на сайте потратили около ${spent.toFixed(2)} $ из ${budget} $ в этом месяце; на ${budget} $ они встанут на паузу до 1-го числа.`)
       : null,
-    paused ? await claimAlert(env, nowS, "paused", `osu! Scans: сканы на сайте упёрлись в бюджет ${budget} $ и стоят на паузе до 1-го числа; программа работает.`) : null,
+    paused ? await claimAlert(env, nowS, "paused", `osu!Scans: сканы на сайте упёрлись в бюджет ${budget} $ и стоят на паузе до 1-го числа; программа работает.`) : null,
   ].filter((line): line is string => line !== null);
   if (lines.length > 0) {
     await notify(env, lines.join("\n"));

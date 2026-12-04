@@ -12,6 +12,7 @@ const nowS = () => Math.floor(Date.now() / 1000);
 const bundle = new Uint8Array([0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
 
 async function player(osuId = 7, previous: string[] = ["Old Name"]): Promise<string> {
+  await env.LIBRARY.put("library/meta.json", JSON.stringify({ dump: "2026_12_01", maps: 1 }));
   await saveAccount(env.DB, { id: osuId, username: "Synthetic", previous_usernames: previous }, nowS());
   return `__Host-lost_scores_session=${await createSession(env.DB, osuId, "web", nowS())}`;
 }
@@ -48,6 +49,16 @@ describe("browser scans", () => {
     const cookie = await player();
     const answer = await (await state(cookie)).json<Record<string, unknown>>();
     expect(answer).toEqual({ names: ["synthetic", "old name"], terms: TERMS_VERSION, agreed: false, wait: 0, limit: null, retry_after: null, max_bytes: MAX_BUNDLE, scan: null });
+  });
+
+  it("site scans wait until the server has its map library", async () => {
+    const cookie = await player();
+    await env.LIBRARY.delete("library/meta.json");
+    expect(await (await state(cookie)).json()).toMatchObject({ limit: "library" });
+    const refused = await start(cookie);
+    expect(refused.status).toBe(503);
+    expect(await refused.json()).toMatchObject({ error: "library" });
+    expect(await scans()).toEqual([]);
   });
 
   it("a scan from the site is queued once, with the agreement kept", async () => {

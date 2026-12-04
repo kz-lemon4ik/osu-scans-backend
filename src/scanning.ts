@@ -45,6 +45,12 @@ export function scanCost(seconds: number): number {
   return Math.max(0, seconds) * perSecond + PER_SCAN_USD;
 }
 
+export const LIBRARY_META = "library/meta.json";
+
+export async function libraryReady(library: R2Bucket): Promise<boolean> {
+  return (await library.head(LIBRARY_META)) !== null;
+}
+
 export function bundleKey(id: string): string {
   return `browser/${id}`;
 }

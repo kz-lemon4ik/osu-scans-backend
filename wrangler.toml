@@ -50,6 +50,10 @@ bucket_name = "lost-scores-submissions"
 binding = "RELEASES"
 bucket_name = "lost-scores-releases"
 
+[[r2_buckets]]
+binding = "LIBRARY"
+bucket_name = "lost-scores-dumps"
+
 [[d1_databases]]
 binding = "DB"
 database_name = "lost-scores"

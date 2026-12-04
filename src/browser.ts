@@ -3,7 +3,7 @@ import type { Env } from "./env";
 import { readBytes } from "./maps";
 import { notify } from "./notify";
 import { namesOf } from "./replays";
-import { bundleKey, monthOf } from "./scanning";
+import { bundleKey, libraryReady, monthOf } from "./scanning";
 import { json, waitOf } from "./submissions";
 import { DAY_S } from "./values";
 
@@ -13,7 +13,7 @@ export const MAX_QUEUED = 30;
 const ID_BYTES = 16;
 const WARN_SHARE = 0.8;
 
-type Limit = "daily_limit" | "daily_busy" | "budget";
+type Limit = "daily_limit" | "daily_busy" | "budget" | "library";
 
 interface Limits {
   budget: number;
@@ -45,6 +45,9 @@ function nextMonthS(nowS: number): number {
 const COUNTED = "(state <> 'failed' OR started_at IS NOT NULL)";
 
 async function limitOf(env: Env, osuId: number, nowS: number): Promise<{ limit: Limit; retryAfter: number } | null> {
+  if (!(await libraryReady(env.LIBRARY))) {
+    return { limit: "library", retryAfter: 1800 };
+  }
   const limits = limitsOf(env);
   const since = nowS - DAY_S;
   const row = await env.DB.prepare(

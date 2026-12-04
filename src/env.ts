@@ -5,6 +5,7 @@ export interface Env {
   GATE: DurableObjectNamespace<OsuGate>;
   SUBMISSIONS: R2Bucket;
   RELEASES: R2Bucket;
+  LIBRARY: R2Bucket;
   CHECKER: Fetcher;
   TGBOT: Fetcher;
   SCANNER: Fetcher;

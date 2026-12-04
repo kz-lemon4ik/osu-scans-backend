@@ -1,9 +1,9 @@
-import { SELF, createExecutionContext, env } from "cloudflare:test";
+import { SELF, createExecutionContext, env, waitOnExecutionContext } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { accountOf, createSession, saveAccount } from "../src/auth";
 import { MAX_BUNDLE, MAX_QUEUED, TERMS_VERSION, startScan } from "../src/browser";
 import type { Env } from "../src/env";
-import { KEEP_S, STALE_S, START_WITHIN_S, bundleKey, claim, expire, finish, giveBack, outcomeOf, report } from "../src/scanning";
+import { KEEP_S, PER_SCAN_USD, STALE_S, START_WITHIN_S, bundleKey, claim, expire, finish, giveBack, monthOf, outcomeOf, report, scanCost } from "../src/scanning";
 import { bearer, scanOf } from "./helpers";
 import { replayBytes, replayParts } from "./osr-builder";
 
@@ -47,7 +47,7 @@ describe("browser scans", () => {
     expect((await state("")).status).toBe(401);
     const cookie = await player();
     const answer = await (await state(cookie)).json<Record<string, unknown>>();
-    expect(answer).toEqual({ names: ["synthetic", "old name"], terms: TERMS_VERSION, agreed: false, wait: 0, max_bytes: MAX_BUNDLE, scan: null });
+    expect(answer).toEqual({ names: ["synthetic", "old name"], terms: TERMS_VERSION, agreed: false, wait: 0, limit: null, retry_after: null, max_bytes: MAX_BUNDLE, scan: null });
   });
 
   it("a scan from the site is queued once, with the agreement kept", async () => {
@@ -128,6 +128,70 @@ describe("browser scans", () => {
     expect(huge.status).toBe(413);
     expect(await scans()).toEqual([]);
     expect((await env.SUBMISSIONS.list({ prefix: "browser/" })).objects).toHaveLength(0);
+  });
+
+  it("three scans a day per account count those that ran, and three hundred a day in all", async () => {
+    const cookie = await player(7);
+    const row = (id: string, osuId: number, state: string, started: number | null) =>
+      env.DB.prepare("INSERT INTO browser_scans (id, osu_id, created_at, terms, size, state, started_at) VALUES (?, ?, ?, ?, 1, ?, ?)").bind(id, osuId, nowS() - 600, TERMS_VERSION, state, started).run();
+    await row("done-1", 7, "done", nowS() - 500);
+    await row("failed-ran", 7, "failed", nowS() - 500);
+    await row("failed-unstarted", 7, "failed", null);
+    await row("yesterday", 7, "done", null);
+    await env.DB.prepare("UPDATE browser_scans SET created_at = created_at - 86400 WHERE id = 'yesterday'").run();
+    expect((await (await state(cookie)).json<Record<string, unknown>>()).limit).toBeNull();
+    await row("done-2", 7, "done", nowS() - 400);
+    const seen = await (await state(cookie)).json<Record<string, number | string>>();
+    expect(seen.limit).toBe("daily_limit");
+    expect(seen.retry_after).toBeGreaterThan(86_400 - 700);
+    const refused = await start(cookie);
+    expect(refused.status).toBe(429);
+    expect(await refused.json()).toMatchObject({ error: "daily_limit" });
+    await env.DB.prepare("DELETE FROM browser_scans").run();
+    for (let index = 0; index < 300; index++) {
+      await row(`other-${index}`, 1000 + index, "done", nowS() - 500);
+    }
+    const busy = await start(cookie);
+    expect(busy.status).toBe(503);
+    expect(await busy.json()).toMatchObject({ error: "daily_busy" });
+  });
+
+  it("the monthly budget pauses site scans and tells the owner once", async () => {
+    const cookie = await player(7);
+    await env.DB.prepare("INSERT INTO browser_spend (month, scans, usd) VALUES (?, 500, 2.5)").bind(monthOf(nowS())).run();
+    const sent: string[] = [];
+    const watched = { ...env, TGBOT: { fetch: async (_url: string, init: RequestInit) => (sent.push(String(init.body)), Response.json({ ok: true })) } } as unknown as Env;
+    const ctx = createExecutionContext();
+    const request = () => new Request(`https://api.test/api/user/browser-scans?terms=${TERMS_VERSION}`, { method: "POST", headers: { cookie, origin: SITE }, body: bundle });
+    expect((await startScan(request(), watched, nowS(), ctx)).status).toBe(202);
+    await waitOnExecutionContext(ctx);
+    expect(sent.join()).toContain("2.50 $ из 3 $");
+    await env.DB.prepare("UPDATE browser_scans SET state = 'done'").run();
+    await env.DB.prepare("UPDATE browser_spend SET usd = 3.01").run();
+    const second = createExecutionContext();
+    const paused = await startScan(request(), watched, nowS(), second);
+    await waitOnExecutionContext(second);
+    expect(paused.status).toBe(503);
+    expect(await paused.json()).toMatchObject({ error: "budget" });
+    expect(sent.at(-1)).toContain("на паузе");
+    const third = createExecutionContext();
+    await startScan(request(), watched, nowS(), third);
+    await waitOnExecutionContext(third);
+    expect(sent).toHaveLength(2);
+    expect((await (await state(cookie)).json<Record<string, unknown>>()).limit).toBe("budget");
+  });
+
+  it("a finished scan adds a careful cost of its time to the month", async () => {
+    expect(scanCost(0)).toBe(PER_SCAN_USD);
+    expect(scanCost(60)).toBeGreaterThan(PER_SCAN_USD + 60 * 0.00004);
+    await player(7);
+    const id = "costed-scan-xxxxxxxxx1";
+    await env.DB.prepare("INSERT INTO browser_scans (id, osu_id, created_at, terms, size, state, started_at) VALUES (?, 7, ?, ?, 1, 'running', ?)").bind(id, nowS() - 100, TERMS_VERSION, nowS() - 60).run();
+    await finish(env, id, { state: "failed", error: "x" }, nowS());
+    await finish(env, id, { state: "failed", error: "x" }, nowS());
+    const spend = await env.DB.prepare("SELECT scans, usd FROM browser_spend WHERE month = ?").bind(monthOf(nowS())).first<{ scans: number; usd: number }>();
+    expect(spend?.scans).toBe(1);
+    expect(spend?.usd).toBeCloseTo(scanCost(60), 6);
   });
 
   it("a slot takes the oldest scan with a short login that is never renewed", async () => {

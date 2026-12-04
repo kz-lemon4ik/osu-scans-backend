@@ -26,6 +26,7 @@ MAX_HEAD = 1024 * 1024
 SCAN_LIMIT_S = 15 * 60
 PICTURES_LIMIT_S = 5 * 60
 FETCHERS = 24
+STAY = os.environ.get("SCAN_STAY") == "1"
 STATE = {"state": "idle", "job": None}
 LOCK = threading.Lock()
 
@@ -208,8 +209,20 @@ def scan(job):
         shutil.rmtree(folder, ignore_errors=True)
 
 
+def leave_if_idle():
+    if STAY:
+        return
+    time.sleep(1)
+    with LOCK:
+        idle = STATE["state"] != "running"
+    if idle:
+        os._exit(0)
+
+
 def run(job):
     outcome = scan(job)
+    with LOCK:
+        STATE.update(state="finishing", job=None, last=job["id"], finished=time.time())
     for attempt in range(5):
         try:
             call(f"{JOBS}/{job['id']}/finish", outcome, timeout=60)
@@ -217,7 +230,9 @@ def run(job):
         except Exception:
             time.sleep(2 + attempt * 3)
     with LOCK:
-        STATE.update(state="idle", job=None, finished=time.time())
+        if STATE["state"] == "finishing":
+            STATE["state"] = "idle"
+    leave_if_idle()
 
 
 def library(dump):
@@ -227,6 +242,7 @@ def library(dump):
         built = builder.build(dump)
         with LOCK:
             STATE.update(state="done", job=None, library=built)
+        leave_if_idle()
     except Exception as error:
         with LOCK:
             STATE.update(state="failed", job=None, error=str(error)[:500])

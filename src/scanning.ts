@@ -21,6 +21,13 @@ export interface WaitingReplay {
 
 export type Outcome = { state: "done"; submission_id: string; replays: WaitingReplay[]; warning?: string } | { state: "failed"; error: string };
 
+export const BOX_VCPU = 2;
+export const BOX_MEMORY_GIB = 2;
+export const BOX_DISK_GB = 6;
+const PER_VCPU_S = 0.00002;
+const PER_GIB_S = 0.0000025;
+const PER_GB_DISK_S = 0.00000007;
+export const PER_SCAN_USD = 0.003;
 export const SCAN_SESSION_S = 3600;
 export const STALE_S = 20 * 60;
 export const KEEP_S = 7 * 86_400;
@@ -28,6 +35,15 @@ export const STAGES = ["starting", "replays", "maps", "scan", "pictures"] as con
 const SUBMISSION_ID = /^[A-Za-z0-9_-]{22}$/;
 const MAX_WAITING = 200;
 const MAX_TEXT = 300;
+
+export function monthOf(nowS: number): string {
+  return new Date(nowS * 1000).toISOString().slice(0, 7);
+}
+
+export function scanCost(seconds: number): number {
+  const perSecond = BOX_VCPU * PER_VCPU_S + BOX_MEMORY_GIB * PER_GIB_S + BOX_DISK_GB * PER_GB_DISK_S;
+  return Math.max(0, seconds) * perSecond + PER_SCAN_USD;
+}
 
 export function bundleKey(id: string): string {
   return `browser/${id}`;
@@ -113,9 +129,9 @@ export function outcomeOf(value: unknown): Outcome | null {
 }
 
 export async function finish(store: ScanStore, id: string, outcome: Outcome, nowS: number): Promise<boolean> {
-  const job = await store.DB.prepare("SELECT osu_id, session_hash FROM browser_scans WHERE id = ? AND state = 'running'")
+  const job = await store.DB.prepare("SELECT osu_id, session_hash, started_at FROM browser_scans WHERE id = ? AND state = 'running'")
     .bind(id)
-    .first<{ osu_id: number; session_hash: string | null }>();
+    .first<{ osu_id: number; session_hash: string | null; started_at: number | null }>();
   if (!job) {
     return false;
   }
@@ -127,7 +143,7 @@ export async function finish(store: ScanStore, id: string, outcome: Outcome, now
     }
   }
   const done = ending.state === "done" ? ending : null;
-  await store.DB.batch([
+  const [finished] = await store.DB.batch([
     store.DB.prepare(
       "UPDATE browser_scans SET state = ?, finished_at = ?, slot = NULL, session_hash = NULL, error = ?, submission_id = ?, replays = ? WHERE id = ? AND state = 'running'",
     ).bind(
@@ -140,6 +156,11 @@ export async function finish(store: ScanStore, id: string, outcome: Outcome, now
     ),
     store.DB.prepare("DELETE FROM sessions WHERE token_hash = ? AND kind = 'scan'").bind(job.session_hash ?? ""),
   ]);
+  if (finished.meta.changes > 0) {
+    await store.DB.prepare("INSERT INTO browser_spend (month, scans, usd) VALUES (?, 1, ?) ON CONFLICT(month) DO UPDATE SET scans = scans + 1, usd = usd + excluded.usd")
+      .bind(monthOf(nowS), scanCost(nowS - (job.started_at ?? nowS)))
+      .run();
+  }
   await store.SUBMISSIONS.delete(bundleKey(id));
   return true;
 }

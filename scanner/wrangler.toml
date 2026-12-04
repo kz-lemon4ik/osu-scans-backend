@@ -12,7 +12,7 @@ SLOTS = "s0,s1"
 class_name = "ScanBox"
 image = "./box/Dockerfile"
 max_instances = 3
-instance_type = "standard-3"
+instance_type = { vcpu = 2, memory_mib = 2048, disk_mb = 6000 }
 
 [[durable_objects.bindings]]
 name = "BOX"

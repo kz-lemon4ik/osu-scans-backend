@@ -16,6 +16,7 @@ interface Env extends ScanStore {
 interface Building {
   dump: string;
   since: number;
+  failed?: boolean;
 }
 
 const MAPS = "library/osu/";
@@ -163,7 +164,7 @@ async function dispatch(env: Env, now: number): Promise<void> {
   for (const job of results) {
     if (now - job.started_at >= START_GRACE_S) {
       const state = await boxState(env, job.slot);
-      if (state?.job !== job.id) {
+      if (state?.job !== job.id && state?.last !== job.id) {
         await giveBack(env, job.id);
         continue;
       }
@@ -200,12 +201,15 @@ async function newestDump(env: Env): Promise<string | null> {
 async function tendLibrary(env: Env, now: number, look: boolean): Promise<void> {
   const building = await env.LIBRARY.get(BUILDING).then((object) => (object ? object.json<Building>() : null));
   const meta = await env.LIBRARY.get(META).then((object) => (object ? object.json<{ dump: string }>() : null));
-  if (building && now - building.since < BUILD_LIMIT_S) {
+  if (building && !building.failed && now - building.since < BUILD_LIMIT_S) {
     const state = await boxState(env, BUILDER);
-    if (state?.state === "running" || (state?.state !== "failed" && now - building.since < 600) || !look) {
+    if (state?.state === "running" || (state?.state !== "failed" && now - building.since < 600)) {
       return;
     }
-  } else if (!look && meta) {
+    await env.LIBRARY.put(BUILDING, JSON.stringify({ ...building, failed: true } satisfies Building));
+    return;
+  }
+  if (!look && (meta || building)) {
     return;
   }
   const dump = await newestDump(env);

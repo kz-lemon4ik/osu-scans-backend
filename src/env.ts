@@ -10,6 +10,9 @@ export interface Env {
   SCANNER: Fetcher;
   NOTIFY_SECRET: string;
   REPLAY_BUDGET_USD: string;
+  BROWSER_BUDGET_USD: string;
+  BROWSER_DAILY: string;
+  BROWSER_DAILY_ACCOUNT: string;
   OSU_RATE_PER_MINUTE: string;
   DAILY_CEILING: string;
   ACCOUNT_CEILING: string;

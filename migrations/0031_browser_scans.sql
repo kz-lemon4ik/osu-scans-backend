@@ -19,3 +19,10 @@ CREATE TABLE browser_scans (
 
 CREATE INDEX browser_scans_osu_id ON browser_scans (osu_id, created_at);
 CREATE INDEX browser_scans_state ON browser_scans (state, created_at);
+
+CREATE TABLE browser_spend (
+  month TEXT PRIMARY KEY,
+  scans INTEGER NOT NULL DEFAULT 0,
+  usd REAL NOT NULL DEFAULT 0,
+  alerted TEXT NOT NULL DEFAULT '[]'
+);

@@ -1,4 +1,4 @@
-import { Container, ContainerProxy, getContainer } from "@cloudflare/containers";
+import { Container, ContainerProxy, getContainer, type OutboundHandlerContext } from "@cloudflare/containers";
 import { type ScanStore, bundleKey, claim, expire, finish, giveBack, outcomeOf, report } from "../../src/scanning";
 
 export { ContainerProxy };
@@ -51,15 +51,22 @@ async function md5Of(gzipped: Uint8Array): Promise<string | null> {
   }
 }
 
-async function jobs(request: Request, env: Env): Promise<Response> {
+function boxOf(env: Env, ctx: OutboundHandlerContext | undefined, name: string): boolean {
+  return env.LOCAL_BOX !== undefined || ctx?.containerId === env.BOX.idFromName(name).toString();
+}
+
+async function jobs(request: Request, env: Env, ctx?: OutboundHandlerContext): Promise<Response> {
   const match = new URL(request.url).pathname.match(JOB_PATH);
   if (!match) {
     return new Response("not found", { status: 404 });
   }
   const [, id, action] = match;
+  const job = await env.DB.prepare("SELECT slot FROM browser_scans WHERE id = ? AND state = 'running'").bind(id).first<{ slot: string }>();
+  if (!job || !boxOf(env, ctx, job.slot)) {
+    return new Response("ignored", { status: request.method === "GET" ? 404 : 200 });
+  }
   if (action === "heads" && request.method === "GET") {
-    const running = await env.DB.prepare("SELECT 1 FROM browser_scans WHERE id = ? AND state = 'running'").bind(id).first();
-    const object = running ? await env.SUBMISSIONS.get(bundleKey(id)) : null;
+    const object = await env.SUBMISSIONS.get(bundleKey(id));
     return object ? new Response(object.body, { headers: { "content-length": String(object.size) } }) : new Response("missing", { status: 404 });
   }
   if (request.method !== "POST") {
@@ -85,9 +92,12 @@ async function jobs(request: Request, env: Env): Promise<Response> {
   return new Response(ended ? "finished" : "ignored");
 }
 
-async function library(request: Request, env: Env): Promise<Response> {
+async function library(request: Request, env: Env, ctx?: OutboundHandlerContext): Promise<Response> {
   const url = new URL(request.url);
   const name = url.pathname.slice(1);
+  if (request.method !== "GET" && !boxOf(env, ctx, BUILDER)) {
+    return new Response("refused", { status: 403 });
+  }
   if (request.method === "GET" && name === "") {
     const listed = await env.LIBRARY.list({ prefix: MAPS, startAfter: url.searchParams.get("after") ? MAPS + url.searchParams.get("after") : undefined, limit: 1000 });
     const md5s = listed.objects.map((object) => object.key.slice(MAPS.length).replace(/\.gz$/, ""));
@@ -116,9 +126,9 @@ async function library(request: Request, env: Env): Promise<Response> {
   return new Response("refused", { status: 405 });
 }
 
-const HOSTS: Record<string, (request: Request, env: Env) => Promise<Response> | Response> = {
-  "jobs.scans": (request: Request, env: Env) => jobs(request, env),
-  "library.scans": (request: Request, env: Env) => library(request, env),
+const HOSTS: Record<string, (request: Request, env: Env, ctx?: OutboundHandlerContext) => Promise<Response> | Response> = {
+  "jobs.scans": (request: Request, env: Env, ctx?: OutboundHandlerContext) => jobs(request, env, ctx),
+  "library.scans": (request: Request, env: Env, ctx?: OutboundHandlerContext) => library(request, env, ctx),
   "api.scans": (request: Request, env: Env) => {
     const url = new URL(request.url);
     const forwarded = new Request(new URL(`${url.pathname}${url.search}`, env.API_ORIGIN), request);
@@ -164,7 +174,7 @@ async function dispatch(env: Env, now: number): Promise<void> {
   for (const job of results) {
     if (now - job.started_at >= START_GRACE_S) {
       const state = await boxState(env, job.slot);
-      if (state?.job !== job.id && state?.last !== job.id) {
+      if (state && state.job !== job.id && state.last !== job.id) {
         await giveBack(env, job.id);
         continue;
       }
@@ -184,7 +194,6 @@ async function dispatch(env: Env, now: number): Promise<void> {
     );
     if (started?.status !== 202) {
       await giveBack(env, job.id);
-      return;
     }
   }
 }

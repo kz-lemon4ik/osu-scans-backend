@@ -171,7 +171,7 @@ export async function finish(store: ScanStore, id: string, outcome: Outcome, now
   return true;
 }
 
-export const START_WITHIN_S = 3600;
+export const START_WITHIN_S = 30 * 60;
 
 export async function expire(store: ScanStore, nowS: number): Promise<void> {
   const { results: unstarted } = await store.DB.prepare("UPDATE browser_scans SET state = 'failed', finished_at = ?, error = 'The scan did not start in time' WHERE state = 'queued' AND created_at < ? RETURNING id")

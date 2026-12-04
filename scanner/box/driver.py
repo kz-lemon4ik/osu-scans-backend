@@ -12,7 +12,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 BIN = os.environ.get("SCAN_BIN", "/app/bin")
 WORK = os.environ.get("SCAN_WORK", "/work")
@@ -25,8 +25,10 @@ ID = re.compile(r"^[A-Za-z0-9_-]{22}$")
 MAX_REPLAYS = 200_000
 MAX_HEAD = 1024 * 1024
 MAX_UNPACKED = 256 * 1024 * 1024
-SCAN_LIMIT_S = 15 * 60
-PICTURES_LIMIT_S = 5 * 60
+JOB_LIMIT_S = 16 * 60
+SCAN_LIMIT_S = 12 * 60
+PICTURES_LIMIT_S = 4 * 60
+MIN_FREE = 512 * 1024 * 1024
 FETCHERS = 24
 STAY = os.environ.get("SCAN_STAY") == "1"
 STATE = {"state": "idle", "job": None}
@@ -40,11 +42,26 @@ def call(url, body=None, method=None, timeout=60):
         return response.read()
 
 
+class Abandoned(Exception):
+    pass
+
+
 def report(job, stage, done=None, total=None):
     try:
-        call(f"{JOBS}/{job}/progress", {"stage": stage, "done": done, "total": total}, timeout=20)
+        answer = call(f"{JOBS}/{job}/progress", {"stage": stage, "done": done, "total": total}, timeout=20)
     except Exception:
-        pass
+        return
+    if answer.strip() == b"ignored":
+        raise Abandoned()
+
+
+def program_terms(job_terms):
+    try:
+        with open(os.path.join(BIN, "terms")) as file:
+            terms = file.read().strip()
+    except OSError:
+        return job_terms
+    return terms if TERMS_VERSION.match(terms) else job_terms
 
 
 def text_at(data, at):
@@ -140,12 +157,17 @@ def fetch_maps(job, maps, songs):
     os.makedirs(songs, exist_ok=True)
     total, done, found = len(maps), 0, 0
     report(job, "maps", 0, total)
-    with ThreadPoolExecutor(FETCHERS) as pool:
-        for got in pool.map(lambda md5: fetch_map(md5, songs), sorted(maps)):
+    pool = ThreadPoolExecutor(FETCHERS)
+    try:
+        for future in as_completed([pool.submit(fetch_map, md5, songs) for md5 in sorted(maps)]):
             done += 1
-            found += 1 if got else 0
+            found += 1 if future.result() else 0
             if done % 250 == 0:
+                if shutil.disk_usage(songs).free < MIN_FREE:
+                    raise RuntimeError("the box ran out of disk space")
                 report(job, "maps", done, total)
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
     report(job, "maps", total, total)
     return found
 
@@ -153,7 +175,8 @@ def fetch_maps(job, maps, songs):
 def settle(home, job):
     config = os.path.join(home, "config", "osu-scans")
     os.makedirs(config, exist_ok=True)
-    settings = {"include_all": True, "terms_agreed": job["terms"], "terms_reported": job["terms"]}
+    terms = program_terms(job["terms"])
+    settings = {"include_all": True, "terms_agreed": terms, "terms_reported": terms}
     with open(os.path.join(config, "config.json"), "w") as file:
         json.dump(settings, file)
     session = {"token": job["token"], "osu_id": job["osu_id"], "username": job["username"], "server": SERVER}
@@ -186,7 +209,7 @@ def scan(job):
     songs = os.path.join(osu, "Songs")
     try:
         report(job["id"], "replays")
-        bundle = unpacked(call(f"{JOBS}/{job['id']}/heads", timeout=300))
+        bundle = unpacked(call(f"{JOBS}/{job['id']}/heads", timeout=120))
         count, maps = unpack(bundle, replays)
         del bundle
         if count == 0:
@@ -201,6 +224,7 @@ def scan(job):
             return {"state": "failed", "error": last_line(done.stderr)}
         with open(waiting) as file:
             sent = json.load(file)
+        PUBLISHED[job["id"]] = {"state": "done", "submission_id": sent["id"], "replays": sent["replays"], "warning": "Pictures took too long"}
         report(job["id"], "pictures")
         warning = None
         try:
@@ -213,6 +237,8 @@ def scan(job):
         return {**outcome, "warning": warning} if warning else outcome
     except subprocess.TimeoutExpired:
         return {"state": "failed", "error": "The scan took too long"}
+    except Abandoned:
+        os._exit(0)
     except Exception as error:
         return {"state": "failed", "error": str(error)[:300] or "The scan stopped"}
     finally:
@@ -229,16 +255,34 @@ def leave_if_idle():
         os._exit(0)
 
 
-def run(job):
-    outcome = scan(job)
-    with LOCK:
-        STATE.update(state="finishing", job=None, last=job["id"], finished=time.time())
+PUBLISHED = {}
+
+
+def finish_now(job, outcome):
     for attempt in range(5):
         try:
             call(f"{JOBS}/{job['id']}/finish", outcome, timeout=60)
-            break
+            return
         except Exception:
             time.sleep(2 + attempt * 3)
+
+
+def watchdog(job):
+    time.sleep(JOB_LIMIT_S)
+    with LOCK:
+        late = STATE.get("job") == job["id"] and STATE.get("state") == "running"
+    if late:
+        finish_now(job, PUBLISHED.get(job["id"]) or {"state": "failed", "error": "The scan took too long"})
+        os._exit(1)
+
+
+def run(job):
+    threading.Thread(target=watchdog, args=(job,), daemon=True).start()
+    outcome = scan(job)
+    with LOCK:
+        STATE.update(state="finishing", job=None, last=job["id"], finished=time.time())
+    finish_now(job, outcome)
+    PUBLISHED.pop(job["id"], None)
     with LOCK:
         if STATE["state"] == "finishing":
             STATE["state"] = "idle"

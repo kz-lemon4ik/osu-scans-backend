@@ -10,4 +10,5 @@ fi
 mkdir -p "$here/box/bin"
 install -m 755 "$program/target/release/osu-scans" "$program/target/release/osu-scans-gui" "$here/box/bin/"
 git -C "$program" rev-parse --short HEAD > "$here/box/bin/commit"
+grep -oE "TERMS_VERSION: &str = \"[0-9-]+\"" "$program/crates/osu-scans-app/src/setup.rs" | grep -oE "[0-9]{4}-[0-9]{2}-[0-9]{2}" > "$here/box/bin/terms"
 echo "box binaries from $(cat "$here/box/bin/commit")"

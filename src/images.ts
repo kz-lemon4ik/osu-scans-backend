@@ -199,7 +199,7 @@ async function removeAll(env: Env, osuId: number): Promise<Response> {
 }
 
 export async function removeFromApp(request: Request, env: Env, nowS: number): Promise<Response> {
-  const osuId = await accountOf(bearerOf(request), env.DB, nowS);
+  const osuId = await accountOf(bearerOf(request), env.DB, nowS, false);
   return osuId === null ? json({ error: "login_required" }, 401) : removeAll(env, osuId);
 }
 

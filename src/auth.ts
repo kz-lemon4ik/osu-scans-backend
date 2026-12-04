@@ -69,7 +69,7 @@ export async function webSessionOf(request: Request, db: D1Database, nowS: numbe
   return row?.osu_id ?? null;
 }
 
-export async function accountOf(token: string | null, db: D1Database, nowS: number): Promise<number | null> {
+export async function accountOf(token: string | null, db: D1Database, nowS: number, scan = true): Promise<number | null> {
   if (!token) {
     return null;
   }
@@ -78,7 +78,7 @@ export async function accountOf(token: string | null, db: D1Database, nowS: numb
     .prepare("SELECT osu_id, kind, expires_at FROM sessions WHERE token_hash = ?")
     .bind(hash)
     .first<{ osu_id: number; kind: string; expires_at: number }>();
-  if (!row || row.expires_at <= nowS) {
+  if (!row || row.expires_at <= nowS || (!scan && row.kind === "scan")) {
     return null;
   }
   if (row.kind !== "scan" && row.expires_at < nowS + SESSION_S - RENEW_S) {

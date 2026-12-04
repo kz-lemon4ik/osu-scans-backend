@@ -391,7 +391,7 @@ export async function setVisibility(
   id: string,
   visibility: "public" | "private",
 ): Promise<Response> {
-  const osuId = await accountOf(bearerOf(request), env.DB, nowS);
+  const osuId = await accountOf(bearerOf(request), env.DB, nowS, visibility === "public");
   if (osuId === null) {
     return json({ error: "login_required" }, 401);
   }
@@ -419,7 +419,7 @@ export async function setVisibility(
 }
 
 export async function removeOwn(request: Request, env: Env, nowS: number, id: string): Promise<Response> {
-  const osuId = await accountOf(bearerOf(request), env.DB, nowS);
+  const osuId = await accountOf(bearerOf(request), env.DB, nowS, false);
   if (osuId === null) {
     return json({ error: "login_required" }, 401);
   }

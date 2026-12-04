@@ -51,6 +51,34 @@ describe("browser scans", () => {
     expect(answer).toEqual({ names: ["synthetic", "old name"], terms: TERMS_VERSION, agreed: false, wait: 0, limit: null, retry_after: null, max_bytes: MAX_BUNDLE, scan: null });
   });
 
+  it("a scan login cannot delete or hide scans and pictures, only publish", async () => {
+    await player(7);
+    const submission = await submittedBy(7);
+    const job = await (async () => {
+      await start(await player(7));
+      return claim(env, "s0", nowS());
+    })();
+    const headers = { authorization: `Bearer ${job!.token}` };
+    expect((await SELF.fetch(`https://api.test/api/v1/submissions/${submission}`, { method: "DELETE", headers })).status).toBe(401);
+    expect((await SELF.fetch(`https://api.test/api/v1/submissions/${submission}/unpublish`, { method: "POST", headers })).status).toBe(401);
+    expect((await SELF.fetch("https://api.test/api/v1/images", { method: "DELETE", headers })).status).toBe(401);
+    expect((await SELF.fetch(`https://api.test/api/v1/submissions/${submission}/publish`, { method: "POST", headers })).status).toBe(200);
+  });
+
+  it("an upload without its length is not kept", async () => {
+    const cookie = await player();
+    const chunked = new ReadableStream({ start: (controller) => (controller.enqueue(bundle), controller.close()) });
+    const missing = await startScan(
+      new Request(`https://api.test/api/user/browser-scans?terms=${TERMS_VERSION}`, { method: "POST", headers: { cookie, origin: SITE }, body: chunked, duplex: "half" } as RequestInit),
+      env,
+      nowS(),
+      createExecutionContext(),
+    );
+    expect(missing.status).toBe(411);
+    expect((await env.SUBMISSIONS.list({ prefix: "browser/" })).objects).toHaveLength(0);
+    expect(await scans()).toEqual([]);
+  });
+
   it("site scans wait until the server has its map library", async () => {
     const cookie = await player();
     await env.LIBRARY.delete("library/meta.json");
@@ -110,7 +138,7 @@ describe("browser scans", () => {
         };
       },
     });
-    const request = new Request(`https://api.test/api/user/browser-scans?terms=${TERMS_VERSION}`, { method: "POST", headers: { cookie, origin: SITE }, body: bundle });
+    const request = new Request(`https://api.test/api/user/browser-scans?terms=${TERMS_VERSION}`, { method: "POST", headers: { cookie, origin: SITE, "content-length": String(bundle.length) }, body: bundle });
     const answer = await startScan(request, { ...env, DB: racing } as Env, nowS(), createExecutionContext());
     expect(answer.status).toBe(409);
     expect((await env.SUBMISSIONS.list({ prefix: "browser/" })).objects).toHaveLength(0);
@@ -173,7 +201,7 @@ describe("browser scans", () => {
     const sent: string[] = [];
     const watched = { ...env, TGBOT: { fetch: async (_url: string, init: RequestInit) => (sent.push(String(init.body)), Response.json({ ok: true })) } } as unknown as Env;
     const ctx = createExecutionContext();
-    const request = () => new Request(`https://api.test/api/user/browser-scans?terms=${TERMS_VERSION}`, { method: "POST", headers: { cookie, origin: SITE }, body: bundle });
+    const request = () => new Request(`https://api.test/api/user/browser-scans?terms=${TERMS_VERSION}`, { method: "POST", headers: { cookie, origin: SITE, "content-length": String(bundle.length) }, body: bundle });
     expect((await startScan(request(), watched, nowS(), ctx)).status).toBe(202);
     await waitOnExecutionContext(ctx);
     expect(sent.join()).toContain("2.50 $ из 3 $");

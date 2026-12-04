@@ -1,6 +1,5 @@
 import { randomToken, settings, webSessionOf } from "./auth";
 import type { Env } from "./env";
-import { readBytes } from "./maps";
 import { notify } from "./notify";
 import { namesOf } from "./replays";
 import { bundleKey, libraryReady, monthOf } from "./scanning";
@@ -205,21 +204,41 @@ export async function startScan(request: Request, env: Env, nowS: number, ctx: E
   if ((queued?.count ?? 0) >= MAX_QUEUED) {
     return json({ error: "busy" }, 503);
   }
-  const bytes = await readBytes(request, MAX_BUNDLE);
-  if (bytes === null) {
+  const size = Number(request.headers.get("content-length"));
+  if (!Number.isSafeInteger(size) || size < 18 || !request.body) {
+    return json({ error: "bad_request" }, size > 0 ? 400 : 411);
+  }
+  if (size > MAX_BUNDLE) {
     return json({ error: "too_big", max_bytes: MAX_BUNDLE }, 413);
   }
-  if (bytes.length < 18 || bytes[0] !== 0x1f || bytes[1] !== 0x8b) {
+  const id = randomToken(ID_BYTES);
+  const fixed = new FixedLengthStream(size);
+  const copied = request.body.pipeTo(fixed.writable).catch(() => undefined);
+  try {
+    await env.SUBMISSIONS.put(bundleKey(id), fixed.readable, { httpMetadata: { contentType: "application/gzip" } });
+    await copied;
+  } catch {
+    await copied;
+    await env.SUBMISSIONS.delete(bundleKey(id));
     return json({ error: "bad_request" }, 400);
   }
-  const id = randomToken(ID_BYTES);
-  await env.SUBMISSIONS.put(bundleKey(id), bytes, { httpMetadata: { contentType: "application/gzip" } });
-  const [, inserted] = await env.DB.batch([
+  const start = await env.SUBMISSIONS.get(bundleKey(id), { range: { offset: 0, length: 2 } });
+  const magic = start ? new Uint8Array(await start.arrayBuffer()) : null;
+  if (!magic || magic[0] !== 0x1f || magic[1] !== 0x8b) {
+    await env.SUBMISSIONS.delete(bundleKey(id));
+    return json({ error: "bad_request" }, 400);
+  }
+  const inserted = await env.DB.batch([
     env.DB.prepare("INSERT INTO terms (osu_id, version, agreed_at) VALUES (?, ?, ?) ON CONFLICT(osu_id, version) DO NOTHING").bind(osuId, TERMS_VERSION, nowS),
     env.DB.prepare(
       "INSERT INTO browser_scans (id, osu_id, created_at, terms, size, state) SELECT ?, ?, ?, ?, ?, 'queued' WHERE NOT EXISTS (SELECT 1 FROM browser_scans WHERE osu_id = ? AND state IN ('queued', 'running'))",
-    ).bind(id, osuId, nowS, TERMS_VERSION, bytes.length, osuId),
-  ]);
+    ).bind(id, osuId, nowS, TERMS_VERSION, size, osuId),
+  ])
+    .then(([, row]) => row)
+    .catch(async (error: unknown) => {
+      await env.SUBMISSIONS.delete(bundleKey(id));
+      throw error;
+    });
   if (inserted.meta.changes === 0) {
     await env.SUBMISSIONS.delete(bundleKey(id));
     return json({ error: "scan_running" }, 409);

@@ -1,6 +1,7 @@
 import gzip
 import hashlib
 import http.server
+import io
 import json
 import os
 import re
@@ -23,6 +24,7 @@ MD5 = re.compile(r"^[0-9a-f]{32}$")
 ID = re.compile(r"^[A-Za-z0-9_-]{22}$")
 MAX_REPLAYS = 200_000
 MAX_HEAD = 1024 * 1024
+MAX_UNPACKED = 256 * 1024 * 1024
 SCAN_LIMIT_S = 15 * 60
 PICTURES_LIMIT_S = 5 * 60
 FETCHERS = 24
@@ -70,6 +72,14 @@ def map_of(head):
         return None
     md5, _ = text_at(head, 5)
     return md5.lower() if MD5.match(md5.lower()) else None
+
+
+def unpacked(packed):
+    with gzip.GzipFile(fileobj=io.BytesIO(packed)) as stream:
+        bundle = stream.read(MAX_UNPACKED + 1)
+    if len(bundle) > MAX_UNPACKED:
+        raise ValueError("the upload is too big once unpacked")
+    return bundle
 
 
 def unpack(bundle, folder):
@@ -176,7 +186,7 @@ def scan(job):
     songs = os.path.join(osu, "Songs")
     try:
         report(job["id"], "replays")
-        bundle = gzip.decompress(call(f"{JOBS}/{job['id']}/heads", timeout=300))
+        bundle = unpacked(call(f"{JOBS}/{job['id']}/heads", timeout=300))
         count, maps = unpack(bundle, replays)
         del bundle
         if count == 0:

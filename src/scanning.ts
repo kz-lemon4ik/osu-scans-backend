@@ -22,7 +22,7 @@ export interface WaitingReplay {
 export type Outcome = { state: "done"; submission_id: string; replays: WaitingReplay[]; warning?: string } | { state: "failed"; error: string };
 
 export const BOX_VCPU = 2;
-export const BOX_MEMORY_GIB = 2;
+export const BOX_MEMORY_GIB = 6;
 export const BOX_DISK_GB = 6;
 const PER_VCPU_S = 0.00002;
 const PER_GIB_S = 0.0000025;

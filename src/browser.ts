@@ -28,7 +28,7 @@ function positive(value: string | undefined, name: string): number {
   return parsed;
 }
 
-function limitsOf(env: Env): Limits {
+export function limitsOf(env: Env): Limits {
   return {
     budget: positive(env.BROWSER_BUDGET_USD, "BROWSER_BUDGET_USD"),
     daily: positive(env.BROWSER_DAILY, "BROWSER_DAILY"),
@@ -41,7 +41,7 @@ function nextMonthS(nowS: number): number {
   return Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1) / 1000;
 }
 
-const COUNTED = "(state <> 'failed' OR started_at IS NOT NULL)";
+export const COUNTED = "(state <> 'failed' OR started_at IS NOT NULL)";
 
 async function limitOf(env: Env, osuId: number, nowS: number): Promise<{ limit: Limit; retryAfter: number } | null> {
   if (!(await libraryReady(env.LIBRARY))) {

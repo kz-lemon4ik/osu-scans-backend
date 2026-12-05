@@ -1,8 +1,11 @@
 import { settings, webSessionOf } from "./auth";
+import { budgetOf, costOf, usageOf } from "./budget";
+import { COUNTED, limitsOf } from "./browser";
 import type { Env } from "./env";
 import { removePictures } from "./images";
 import { notify } from "./notify";
 import { forgetUnused } from "./replays";
+import { monthOf, scanCost } from "./scanning";
 import { json } from "./submissions";
 
 const FLAGGED_WAITING =
@@ -149,6 +152,92 @@ async function accounts(env: Env, url: URL, nowS: number): Promise<Response> {
   });
 }
 
+function offsetOf(url: URL): number {
+  const offset = Number(url.searchParams.get("offset") ?? "0");
+  return Number.isInteger(offset) && offset >= 0 ? offset : 0;
+}
+
+async function overview(env: Env, nowS: number): Promise<Response> {
+  const limits = limitsOf(env);
+  const month = monthOf(nowS);
+  const day = nowS - DAY_S;
+  const row = await env.DB.prepare(
+    `SELECT (SELECT COUNT(*) FROM accounts) AS accounts, (SELECT COUNT(*) FROM accounts WHERE created_at >= ?) AS new_day, (SELECT COUNT(*) FROM accounts WHERE seen_at >= ?) AS seen_day, (SELECT COUNT(*) FROM submissions) AS scans, (SELECT COUNT(*) FROM submissions WHERE created_at >= ?) AS scans_day, (SELECT COUNT(*) FROM submissions WHERE visibility = 'public') AS public, (SELECT COUNT(*) FROM browser_scans WHERE created_at > ? AND ${COUNTED}) AS site_day, (SELECT COUNT(*) FROM browser_scans WHERE created_at > ? AND state = 'failed') AS site_failed_day, (SELECT COUNT(*) FROM browser_scans WHERE state = 'queued') AS site_queued, (SELECT COUNT(*) FROM browser_scans WHERE state = 'running') AS site_running, (SELECT scans FROM browser_spend WHERE month = ?) AS site_month, (SELECT usd FROM browser_spend WHERE month = ?) AS site_usd, (SELECT COUNT(*) FROM images) AS pictures, (SELECT COUNT(*) FROM replays) AS replays`,
+  )
+    .bind(day, day, day, day, day, month, month)
+    .first<Record<string, number | null>>();
+  const value = (name: string) => row?.[name] ?? 0;
+  const usage = await usageOf(env, nowS);
+  return json({
+    accounts: { total: value("accounts"), new_day: value("new_day"), seen_day: value("seen_day") },
+    scans: { total: value("scans"), day: value("scans_day"), public: value("public") },
+    site: {
+      day: value("site_day"),
+      failed_day: value("site_failed_day"),
+      daily: limits.daily,
+      per_account: limits.perAccount,
+      queued: value("site_queued"),
+      running: value("site_running"),
+      month_scans: value("site_month"),
+      month_usd: value("site_usd"),
+      budget: limits.budget,
+    },
+    storage: {
+      bytes: usage.bytes,
+      class_a: usage.classA,
+      usd: costOf(usage.bytes, usage.classA),
+      budget: budgetOf(env),
+      pictures: value("pictures"),
+      replays: value("replays"),
+    },
+  });
+}
+
+async function siteScans(env: Env, url: URL): Promise<Response> {
+  const { results } = await env.DB.prepare(
+    "SELECT b.id, b.osu_id, a.username, b.created_at, b.state, b.stage, b.done, b.total, b.size, b.started_at, b.finished_at, b.error, b.submission_id, COUNT(*) OVER () AS rows_total FROM browser_scans b LEFT JOIN accounts a ON a.osu_id = b.osu_id ORDER BY b.created_at DESC, b.id LIMIT ? OFFSET ?",
+  )
+    .bind(PAGE, offsetOf(url))
+    .all<Record<string, unknown> & { rows_total: number; started_at: number | null; finished_at: number | null }>();
+  return json({
+    total: results[0]?.rows_total ?? 0,
+    rows: results.map(({ rows_total: _total, ...row }) => ({
+      ...row,
+      usd: row.started_at !== null && row.finished_at !== null ? scanCost(row.finished_at - row.started_at) : null,
+    })),
+  });
+}
+
+async function account(env: Env, osuId: number, nowS: number): Promise<Response> {
+  const found = await env.DB.prepare("SELECT osu_id, username, previous_names, created_at, seen_at FROM accounts WHERE osu_id = ?").bind(osuId).first();
+  if (!found) {
+    return json({ error: "not_found" }, 404);
+  }
+  const owned = "SELECT r.sha256 FROM submission_replays r JOIN submissions s ON s.id = r.submission_id WHERE s.osu_id = ?";
+  const [scans, site, sessions, files] = await env.DB.batch<Record<string, unknown>>([
+    env.DB.prepare(
+      "SELECT s.id, s.created_at, s.made_at, s.published_at, s.visibility, s.status, s.current_pp, s.lost_pp, s.app, s.formula, (SELECT COUNT(*) FROM submission_replays r WHERE r.submission_id = s.id) AS replays FROM submissions s WHERE s.osu_id = ? ORDER BY s.created_at DESC LIMIT 50",
+    ).bind(osuId),
+    env.DB.prepare(
+      "SELECT id, created_at, state, stage, started_at, finished_at, error, submission_id FROM browser_scans WHERE osu_id = ? ORDER BY created_at DESC LIMIT 50",
+    ).bind(osuId),
+    env.DB.prepare(
+      "SELECT kind, COUNT(*) AS count, MAX(created_at) AS last_created, MAX(expires_at) AS expires FROM sessions WHERE osu_id = ? AND expires_at > ? GROUP BY kind ORDER BY kind",
+    ).bind(osuId, nowS),
+    env.DB.prepare(
+      `SELECT (SELECT COUNT(*) FROM images WHERE osu_id = ?) AS pictures, EXISTS (SELECT 1 FROM picture_blocks WHERE osu_id = ?) AS pictures_blocked, (SELECT COUNT(DISTINCT sha256) FROM (${owned})) AS replay_files, (SELECT COALESCE(SUM(size), 0) FROM replays WHERE sha256 IN (${owned})) AS replay_bytes`,
+    ).bind(osuId, osuId, osuId, osuId),
+  ]);
+  const totals = files.results[0] ?? {};
+  return json({
+    account: found,
+    scans: scans.results,
+    site_scans: site.results,
+    sessions: sessions.results,
+    files: { ...totals, pictures_blocked: totals.pictures_blocked === 1 },
+  });
+}
+
 async function log(env: Env): Promise<Response> {
   const { results } = await env.DB.prepare(
     "SELECT l.at, l.osu_id, a.username, l.action, l.submission_id, l.detail FROM admin_log l LEFT JOIN accounts a ON a.osu_id = l.osu_id ORDER BY l.id DESC LIMIT 100",
@@ -192,6 +281,16 @@ export async function admin(request: Request, env: Env, nowS: number, path: stri
   }
   if (path === "accounts") {
     return accounts(env, url, nowS);
+  }
+  if (path === "overview") {
+    return overview(env, nowS);
+  }
+  if (path === "site-scans") {
+    return siteScans(env, url);
+  }
+  const player = path.match(/^accounts\/(\d{1,10})$/);
+  if (player) {
+    return account(env, Number(player[1]), nowS);
   }
   const detail = path.match(new RegExp(`^scans/(${ID})$`));
   return detail ? one(env, detail[1]) : json({ error: "not_found" }, 404);

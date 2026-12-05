@@ -172,6 +172,42 @@ describe("admin panel", () => {
     expect(stranger.status).toBe(404);
   });
 
+  it("sums up the site in one overview, lists the scans made on the site and opens one account", async () => {
+    const headers = { cookie: await cookie(ADMIN) };
+    await saveAccount(env.DB, { id: 21, username: "Browser", previous_usernames: [] }, nowS());
+    const month = new Date(nowS() * 1000).toISOString().slice(0, 7);
+    await env.DB.batch([
+      env.DB.prepare(
+        "INSERT INTO browser_scans (id, osu_id, created_at, terms, size, state, started_at, finished_at, stage) VALUES ('scan-done-1', 21, ?, '2026-12-01', 1000, 'done', ?, ?, 'done')",
+      ).bind(nowS() - 600, nowS() - 500, nowS() - 380),
+      env.DB.prepare("INSERT INTO browser_scans (id, osu_id, created_at, terms, size, state) VALUES ('scan-queued-1', 21, ?, '2026-12-01', 2000, 'queued')").bind(nowS() - 60),
+      env.DB.prepare("INSERT INTO browser_spend (month, scans, usd) VALUES (?, 1, 0.012)").bind(month),
+    ]);
+    const overview = await (await SELF.fetch("https://api.test/api/admin/overview", { headers })).json<Record<string, Record<string, number>>>();
+    expect(overview.accounts).toMatchObject({ total: 2, new_day: 2, seen_day: 2 });
+    expect(overview.site).toMatchObject({ day: 2, failed_day: 0, queued: 1, running: 0, month_scans: 1, month_usd: 0.012 });
+    expect(overview.site.daily).toBeGreaterThan(0);
+    expect(overview.storage.budget).toBeGreaterThan(0);
+    const list = await (await SELF.fetch("https://api.test/api/admin/site-scans", { headers })).json<{ total: number; rows: Record<string, unknown>[] }>();
+    expect(list.total).toBe(2);
+    expect(list.rows.map((row) => [row.id, row.username, row.state])).toEqual([
+      ["scan-queued-1", "Browser", "queued"],
+      ["scan-done-1", "Browser", "done"],
+    ]);
+    expect(list.rows[0].usd).toBeNull();
+    expect(list.rows[1].usd).toBeGreaterThan(0);
+    const one = await (await SELF.fetch("https://api.test/api/admin/accounts/21", { headers })).json<Record<string, unknown>>();
+    expect(one.account).toMatchObject({ osu_id: 21, username: "Browser" });
+    expect(one.site_scans).toHaveLength(2);
+    expect(one.scans).toEqual([]);
+    expect(one.files).toMatchObject({ pictures: 0, pictures_blocked: false, replay_files: 0, replay_bytes: 0 });
+    expect((await SELF.fetch("https://api.test/api/admin/accounts/999", { headers })).status).toBe(404);
+    const stranger = { cookie: await cookie(5) };
+    for (const path of ["overview", "site-scans", "accounts/21"]) {
+      expect((await SELF.fetch(`https://api.test/api/admin/${path}`, { headers: stranger })).status, path).toBe(404);
+    }
+  });
+
   it("removes a player's pictures and stops new ones until the block is lifted", async () => {
     const session = await cookie(ADMIN);
     await saveAccount(env.DB, { id: 21, username: "Pictured", previous_usernames: [] }, nowS());

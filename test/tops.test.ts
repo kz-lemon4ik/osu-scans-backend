@@ -79,6 +79,13 @@ describe("the pp reworks took", () => {
     expect(of(scanWith(1, { reworks: [[-5, 900]] }))).toBeNull();
   });
 
+  it("counts a history whose replays start later than the first play, as an estimate", () => {
+    const late = of(scanWith(1, { reworks: [[880, 900], [900, 850]], coverage: { ...FULL, kind: "partial", missing: 0.4, late: true } }));
+    expect(late?.pp).toBeCloseTo(-30, 6);
+    expect(late?.rough).toBe(true);
+    expect(of(scanWith(1, { reworks: [[880, 900]], coverage: { ...FULL, kind: "partial", missing: 0.4, late: false } }))).toBeNull();
+  });
+
   it("says when a rework next to an estimated system is part of it", () => {
     expect(of(scanWith(1, { reworks: [[880, 900]] }))?.rough).toBe(true);
     const exact = scanWith(1, { reworks: [[880, 900]] });
@@ -99,6 +106,8 @@ describe("the pp reworks took", () => {
     expect(await numbers(1)).toMatchObject({ reworks_pp: -604, reworks_rough: 1 });
     await publish(2, scanWith(2, { reworks: [[900, 296]], coverage: { ...FULL, kind: "partial" } }));
     expect(await numbers(2)).toMatchObject({ reworks_pp: null, reworks_rough: 0 });
+    await publish(3, scanWith(3, { reworks: [[900, 296]], coverage: { ...FULL, kind: "partial", late: true } }));
+    expect(await numbers(3)).toMatchObject({ reworks_pp: -604, reworks_rough: 1 });
   });
 });
 

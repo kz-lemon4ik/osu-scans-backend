@@ -49,7 +49,9 @@ function finite(value: unknown): value is number {
 }
 
 export function reworksOf(scan: SavedScan, nowS: number): Reworks | null {
-  if (fieldsOf(scan.coverage)?.kind !== "full") {
+  const coverage = fieldsOf(scan.coverage);
+  const lateStart = coverage?.kind === "partial" && coverage.late === true;
+  if (coverage?.kind !== "full" && !lateStart) {
     return null;
   }
   const history = historyOf(scan.timeline, nowS);
@@ -60,7 +62,7 @@ export function reworksOf(scan: SavedScan, nowS: number): Reworks | null {
   const reworks = history.reworks as { system: number; before: number; after: number }[];
   return {
     pp: reworks.reduce((sum, rework) => sum + rework.after - rework.before, 0),
-    rough: reworks.some((rework) => systems[rework.system]?.approximate === true || systems[rework.system - 1]?.approximate === true),
+    rough: lateStart || reworks.some((rework) => systems[rework.system]?.approximate === true || systems[rework.system - 1]?.approximate === true),
   };
 }
 

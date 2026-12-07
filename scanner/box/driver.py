@@ -31,6 +31,8 @@ PICTURES_LIMIT_S = 4 * 60
 MIN_FREE = 512 * 1024 * 1024
 FETCHERS = 24
 STAY = os.environ.get("SCAN_STAY") == "1"
+QUIET_S = int(os.environ.get("SCAN_QUIET_S", "600"))
+SEEN = {"at": time.time()}
 STATE = {"state": "idle", "job": None}
 LOCK = threading.Lock()
 
@@ -218,7 +220,7 @@ def scan(job):
         env = settle(os.path.join(folder, "home"), job)
         report(job["id"], "scan")
         waiting = os.path.join(folder, "waiting.json")
-        command = [f"{BIN}/osu-scans", "submit", "--osu-dir", osu, "--songs-dir", songs, "--player", job["username"], "--replays-to", waiting]
+        command = [f"{BIN}/osu-scans", "submit", "--osu-dir", osu, "--songs-dir", songs, f"--player={job['username']}", "--replays-to", waiting]
         done = subprocess.run(command, env=env, capture_output=True, text=True, timeout=SCAN_LIMIT_S)
         if done.returncode != 0 or not os.path.exists(waiting):
             return {"state": "failed", "error": last_line(done.stderr)}
@@ -253,6 +255,15 @@ def leave_if_idle():
         idle = STATE["state"] != "running"
     if idle:
         os._exit(0)
+
+
+def leave_when_quiet():
+    while True:
+        time.sleep(min(60, QUIET_S))
+        with LOCK:
+            quiet = STATE["state"] not in ("running", "finishing") and time.time() - SEEN["at"] > QUIET_S
+        if quiet:
+            os._exit(0)
 
 
 PUBLISHED = {}
@@ -326,6 +337,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_POST(self):
+        SEEN["at"] = time.time()
         length = int(self.headers.get("content-length") or 0)
         try:
             body = json.loads(self.rfile.read(length) or b"null")
@@ -347,6 +359,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.answer(400, {"error": "bad request"})
 
     def do_GET(self):
+        SEEN["at"] = time.time()
         with LOCK:
             state = dict(STATE)
         progress = {}
@@ -363,4 +376,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    if not STAY:
+        threading.Thread(target=leave_when_quiet, daemon=True).start()
     http.server.ThreadingHTTPServer(("0.0.0.0", int(os.environ.get("PORT", "8080"))), Handler).serve_forever()

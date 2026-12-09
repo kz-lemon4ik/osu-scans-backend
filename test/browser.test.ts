@@ -272,6 +272,13 @@ describe("browser scans", () => {
     expect(await (await state(cookie)).json()).toMatchObject({ scan: { id, state: "done", submission_id: submission, replays: [{ row: 2, file: "a b.osr" }] } });
   });
 
+  it("a lazer replay comes back from the box under its hash name", async () => {
+    const hash = "c466012f6826d230a7b6ec82911916147d0be7a2bc9f664c9f895621a5cbadd9";
+    const outcome = outcomeOf({ state: "done", submission_id: "a".repeat(22), replays: [{ row: 0, file: `${hash}.osr` }] });
+    expect(outcome).toEqual({ state: "done", submission_id: "a".repeat(22), replays: [{ row: 0, file: `${hash}.osr` }] });
+    expect(outcomeOf({ state: "done", submission_id: "a".repeat(22), replays: [{ row: 0, file: `lazer/${hash}` }] })).toBeNull();
+  });
+
   it("a scan that names someone else's submission or a bad result ends as failed", async () => {
     const cookie = await player(7);
     await saveAccount(env.DB, { id: 9, username: "Other", previous_usernames: [] }, nowS());

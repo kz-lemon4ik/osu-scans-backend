@@ -393,6 +393,16 @@ describe("hall of fame", () => {
     }
   });
 
+  it("keeps the score page of a lazer play, which has no ruleset in it", async () => {
+    await account(8, "Lazer");
+    const known = timelineOf();
+    const details = { artist: "a", creator: "b", accuracy: 98, hits: { n300: 5, n100: 0, n50: 0, misses: 0 }, max_combo: 7, score: 10, grade: "A", score_page: "7769615563" };
+    const first = { ...known.firsts_now[0], details };
+    await scanFor(8, scanOf(8, { timeline: { ...known, firsts_then: [first] } }));
+    const body = await (await SELF.fetch("https://api.test/api/submissions/8")).json<{ history: { firsts_then: { details?: { score_page?: string } }[] } }>();
+    expect(body.history.firsts_then[0].details?.score_page).toBe("7769615563");
+  });
+
   it("leaves out the details of a milestone it cannot read and keeps the milestone", async () => {
     await account(8, "Broken");
     const known = timelineOf();

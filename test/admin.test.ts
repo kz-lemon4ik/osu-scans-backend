@@ -144,18 +144,19 @@ describe("admin panel", () => {
   });
 
   it("lists everyone who logged in, last seen first, with their scans and live logins", async () => {
+    const now = nowS();
     const session = await cookie(ADMIN);
-    await saveAccount(env.DB, { id: 11, username: "Program", previous_usernames: [] }, nowS());
+    await saveAccount(env.DB, { id: 11, username: "Program", previous_usernames: [] }, now);
     const app = await bearer(11);
     await SELF.fetch("https://api.test/api/v1/submissions", {
       method: "POST",
       headers: app,
       body: JSON.stringify({ app: "0.7.27", formula: "2026.1026.0", scan: scanOf(11) }),
     });
-    await saveAccount(env.DB, { id: 12, username: "Gone", previous_usernames: [] }, nowS());
+    await saveAccount(env.DB, { id: 12, username: "Gone", previous_usernames: [] }, now);
     await env.DB.batch([
-      env.DB.prepare("UPDATE accounts SET seen_at = ? WHERE osu_id = 11").bind(nowS() - 100),
-      env.DB.prepare("UPDATE accounts SET created_at = ?, seen_at = ? WHERE osu_id = 12").bind(nowS() - 3 * 86_400, nowS() - 2 * 86_400),
+      env.DB.prepare("UPDATE accounts SET seen_at = ? WHERE osu_id = 11").bind(now - 100),
+      env.DB.prepare("UPDATE accounts SET created_at = ?, seen_at = ? WHERE osu_id = 12").bind(now - 3 * 86_400, now - 2 * 86_400),
     ]);
     const answer = await SELF.fetch("https://api.test/api/admin/accounts", { headers: { cookie: session } });
     expect(answer.status).toBe(200);
@@ -167,7 +168,7 @@ describe("admin panel", () => {
       ["Program", 1, 0, true, false],
       ["Gone", 0, 0, false, false],
     ]);
-    expect(body.rows[2]).toMatchObject({ osu_id: 12, created_at: nowS() - 3 * 86_400, seen_at: nowS() - 2 * 86_400 });
+    expect(body.rows[2]).toMatchObject({ osu_id: 12, created_at: now - 3 * 86_400, seen_at: now - 2 * 86_400 });
     const stranger = await SELF.fetch("https://api.test/api/admin/accounts", { headers: { cookie: await cookie(5) } });
     expect(stranger.status).toBe(404);
   });

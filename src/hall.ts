@@ -233,6 +233,7 @@ function potentialRow(row: Record<string, unknown>, replay: string | null): Reco
     weighted: numberOr(row.weighted),
     lost: row.lost === true,
     kept_pp: numberOr(row.kept_pp),
+    ...(row.lazer === true ? { lazer: true } : {}),
   };
 }
 

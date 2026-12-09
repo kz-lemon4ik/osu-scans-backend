@@ -127,6 +127,7 @@ function firstOf(value: unknown, nowS: number, outer = true): Fields | null {
     !whole(v.beatmap_id, MAX_ID) ||
     !whole(v.beatmapset_id, MAX_ID) ||
     (v.from_profile !== undefined && typeof v.from_profile !== "boolean") ||
+    (v.lazer !== undefined && typeof v.lazer !== "boolean") ||
     (v.mods !== undefined && !(typeof v.mods === "string" && v.mods.length <= MAX_MODS && MODS.test(v.mods)))
   ) {
     return null;
@@ -149,6 +150,7 @@ function firstOf(value: unknown, nowS: number, outer = true): Fields | null {
     beatmapset_id: v.beatmapset_id,
     ...(earlier ? { earlier } : {}),
     ...(v.from_profile === true ? { from_profile: true } : {}),
+    ...(v.lazer === true ? { lazer: true } : {}),
     ...(typeof v.mods === "string" && v.mods !== "" ? { mods: v.mods } : {}),
     ...(details ? { details } : {}),
   };
@@ -223,7 +225,11 @@ export function shownHistory(timeline: unknown, sent: unknown, nowS: number): { 
 
 export function historyOf(value: unknown, nowS: number): Fields | null {
   const v = objectOf(value);
-  if (!v || !dated(v.made_at, nowS) || (v.first_play !== undefined && v.first_play !== null && !dated(v.first_play, nowS))) {
+  if (
+    !v ||
+    !dated(v.made_at, nowS) ||
+    [v.first_play, v.first_lazer, v.lazer_since].some((time) => time !== undefined && time !== null && !dated(time, nowS))
+  ) {
     return null;
   }
   const systems = listOf(v.systems, MAX_SYSTEMS, systemOf);
@@ -243,6 +249,8 @@ export function historyOf(value: unknown, nowS: number): Fields | null {
   return {
     made_at: v.made_at,
     ...(dated(v.first_play, nowS) ? { first_play: v.first_play } : {}),
+    ...(dated(v.first_lazer, nowS) ? { first_lazer: v.first_lazer } : {}),
+    ...(dated(v.lazer_since, nowS) ? { lazer_since: v.lazer_since } : {}),
     systems,
     points,
     reworks,

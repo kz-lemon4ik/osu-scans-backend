@@ -124,6 +124,9 @@ async function topPlays(env: Env, url: URL, kind: string): Promise<Response> {
     .all<Pick<Listed, "osu_id" | "username" | "play" | "total">>();
   return json({
     total: results[0]?.total ?? 0,
-    rows: results.map((entry) => ({ ...lostScore(JSON.parse(entry.play) as Record<string, unknown>, null), user_id: entry.osu_id, username: entry.username, place: null })),
+    rows: results.map((entry) => {
+      const play = JSON.parse(entry.play) as Record<string, unknown>;
+      return { ...lostScore(play, null), ...(play.lazer === true ? { lazer: true } : {}), user_id: entry.osu_id, username: entry.username, place: null };
+    }),
   });
 }

@@ -153,6 +153,19 @@ describe("what Loved and Unranked plays would add", () => {
     expect(listed.rows.map((row) => [row.title, row.pp])).toEqual([["Kept 1", 150]]);
   });
 
+  it("lists a lazer play with its mark and a stable play without one", async () => {
+    for (const id of [1, 2]) {
+      await knownMap(id);
+    }
+    await publish(1, scanWith(1, { extras: [extra(1, 390, "loved", { lazer: true }), extra(2, 380)] }));
+    await fillTops(env, nowS());
+    const listed = await (await SELF.fetch("https://api.test/api/plays?top=loved")).json<{ rows: Record<string, unknown>[] }>();
+    expect(listed.rows.map((row) => [row.pp, row.lazer ?? false])).toEqual([
+      [390, true],
+      [380, false],
+    ]);
+  });
+
   it("counts one play of a map, the better one, also against the online top", async () => {
     await knownMap(900_001);
     await knownMap(900_002);

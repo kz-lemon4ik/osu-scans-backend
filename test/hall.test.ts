@@ -403,6 +403,35 @@ describe("hall of fame", () => {
     expect(body.history.firsts_then[0].details?.score_page).toBe("7769615563");
   });
 
+  it("keeps the lazer mark of a milestone and the dates lazer began and took over, and drops a mark of the wrong type", async () => {
+    await account(8, "Switcher");
+    const known = timelineOf();
+    const lazer = { ...known.firsts_now[0], lazer: true };
+    await scanFor(8, scanOf(8, { timeline: { ...known, firsts_now: [lazer], first_lazer: 1_710_000_000, lazer_since: 1_711_929_600 } }));
+    type Shown = { history: { firsts_now: Record<string, unknown>[]; first_lazer?: number; lazer_since?: number } | null };
+    const body = await (await SELF.fetch("https://api.test/api/submissions/8")).json<Shown>();
+    expect(body.history?.firsts_now[0]).toMatchObject({ lazer: true });
+    expect([body.history?.first_lazer, body.history?.lazer_since]).toEqual([1_710_000_000, 1_711_929_600]);
+    await scanFor(8, scanOf(8, { made_at: 1_790_000_001, timeline: { ...known, firsts_now: [{ ...known.firsts_now[0], lazer: "yes" }] } }));
+    const odd = await (await SELF.fetch("https://api.test/api/submissions/8")).json<Shown>();
+    expect(odd.history).toBeNull();
+    await scanFor(8, scanOf(8, { made_at: 1_790_000_002, timeline: { ...known, firsts_now: [{ ...known.firsts_now[0], lazer: false }] } }));
+    const stable = await (await SELF.fetch("https://api.test/api/submissions/8")).json<Shown>();
+    expect(stable.history?.firsts_now[0]).not.toHaveProperty("lazer");
+    expect(stable.history).not.toHaveProperty("first_lazer");
+    expect(stable.history).not.toHaveProperty("lazer_since");
+  });
+
+  it("keeps the lazer mark of an Unranked PP play and of the play osu! kept", async () => {
+    await account(8, "Lazer rows");
+    const extra = { ...lostRow(5), place: 1, weight: 0, weighted: 0, pp: 230, lost: false, kept_pp: null, status: "loved", extra: "loved", beatmap_id: 5, lazer: true };
+    const potential = { current_pp: 1000, potential_pp: 1000, global_rank: 500, lost_in_top: 0, rows: [], online: [{ place: 1, pp: 190, weight: 1, weighted: 190, beatmap_id: 1 }], extras: [extra, { ...extra, place: 2, pp: 200, beatmap_id: 6, lazer: undefined }] };
+    await scanFor(8, scanOf(8, { potential }));
+    const body = await (await SELF.fetch("https://api.test/api/submissions/8?with=potential,extras")).json<{ extras: Record<string, unknown>[] }>();
+    expect(body.extras[0]).toMatchObject({ lazer: true });
+    expect(body.extras[1]).not.toHaveProperty("lazer");
+  });
+
   it("leaves out the details of a milestone it cannot read and keeps the milestone", async () => {
     await account(8, "Broken");
     const known = timelineOf();

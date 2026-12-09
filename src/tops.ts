@@ -13,7 +13,7 @@ const MAP_BATCH = 50;
 const PLAYS_KEPT = 5;
 const CONSIDERED = 1_000;
 const OVER_BEST = 2;
-const KEPT = ["pp", "score", "beatmap_id", "beatmapset_id", "artist", "title", "creator", "version", "mods", "accuracy", "hits", "grade", "status", "unix_time"];
+const KEPT = ["pp", "score", "beatmap_id", "beatmapset_id", "artist", "title", "creator", "version", "mods", "accuracy", "hits", "grade", "status", "unix_time", "lazer"];
 
 export const KINDS = ["loved", "unranked"] as const;
 export type Kind = (typeof KINDS)[number];

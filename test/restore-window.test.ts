@@ -102,11 +102,37 @@ describe("shared request budget", () => {
     expect(mixed.retry).toBeLessThan(simulate(6, true, true).retry / 3);
   });
 
-  it("reduces retries when the whole shared lane is available", () => {
+  it("lends ten idle slots to Restore but keeps priority and verification capacity", () => {
+    const slots = new RestoreWindow();
+    const calls: number[] = [];
+    expect(slots.capacity(60, calls, 0, false)).toBe(55);
+    for (let i = 0; i < 55; i++) {
+      expect(slots.delay(60, calls, i, 1, "restore", true, false)).toBe(0);
+      slots.spend(60, i, 1, "restore");
+      calls.push(i);
+    }
+    expect(slots.delay(60, calls, 55, 1, "restore", true, false)).toBeGreaterThan(0);
+    expect(slots.delay(60, calls, 55, 2, "priority", true, false)).toBe(0);
+    expect(slots.delay(60, calls, 55, 1, "verification", true, false)).toBeGreaterThan(0);
+    expect(slots.capacity(60, calls, 55, false)).toBe(52);
+    expect(slots.capacity(60, calls, 55, true)).toBe(12);
+    expect(slots.capacity(60, [], 66_000, false)).toBe(55);
+    expect(slots.delay(60, Array<number>(45).fill(0), 55, 1, "background", true, false)).toBeGreaterThan(0);
+  });
+
+  it("increases throughput and reduces retries when the whole shared lane is available", () => {
     const after = simulate(6, false);
     const before = simulate(6, false, true);
-    expect(after.max).toBeLessThanOrEqual(45);
-    expect(after.total, JSON.stringify({before,after})).toBeGreaterThanOrEqual(before.total * 0.96);
+    expect(after.max).toBeLessThanOrEqual(55);
+    expect(after.total, JSON.stringify({before,after})).toBeGreaterThanOrEqual(before.total * 1.15);
     expect(after.retry, JSON.stringify({before,after})).toBeLessThan(before.retry * 0.72);
+  });
+
+  it.each([8, 15])("keeps short waits inside the same request for %i concurrent searches", (players) => {
+    const result = simulate(players, false);
+    expect(result.max).toBeLessThanOrEqual(55);
+    expect(result.total).toBeGreaterThanOrEqual(810);
+    expect(result.retry).toBeLessThanOrEqual(players * 16);
+    expect(Math.max(...result.served) - Math.min(...result.served)).toBeLessThanOrEqual(2);
   });
 });

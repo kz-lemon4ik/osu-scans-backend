@@ -23,11 +23,15 @@ export class RestoreWindow {
     return Math.min(12, rate - LANE_FREE_SLOTS);
   }
 
+  private verificationHeadroom(now: number): number {
+    return now < this.verifyUntil ? Math.max(0, 3 - this.recent(now, "verification").length) : 0;
+  }
+
   capacity(rate: number, calls: number[], now: number, queued: boolean): number {
     const floor = this.floor(rate);
     if (queued) return floor;
     const other = calls.filter((at) => at > now - WINDOW_MS).length - this.recent(now, "restore").length;
-    return Math.max(floor, rate - LANE_FREE_SLOTS - Math.max(0, other));
+    return Math.max(floor, rate - PLAYER_HEADROOM - this.verificationHeadroom(now) - Math.max(0, other));
   }
 
   delay(rate: number, calls: number[], now: number, cost: number, lane: Lane, active: boolean, queued: boolean): number {
@@ -37,7 +41,7 @@ export class RestoreWindow {
     const verification = this.recent(now, "verification");
     const quota = this.floor(rate);
     const holdRestore = active && lane !== "restore" ? Math.max(0, quota - restore.length) : 0;
-    const holdCheck = now < this.verifyUntil && lane !== "verification" ? Math.max(0, 3 - verification.length) : 0;
+    const holdCheck = lane === "verification" ? 0 : this.verificationHeadroom(now);
     const room = rate - PLAYER_HEADROOM - holdRestore - holdCheck;
     const normal = rate - LANE_FREE_SLOTS;
     let limit = room;
@@ -47,7 +51,7 @@ export class RestoreWindow {
       const reserved = lane === "restore" ? quota : 3;
       if (own.length + cost > reserved) {
         const guaranteed = slotDelay(own, now, reserved - cost + 1);
-        const spare = queued ? Infinity : slotDelay(calls, now, normal - cost + 1);
+        const spare = queued ? Infinity : slotDelay(calls, now, (lane === "restore" ? room : normal) - cost + 1);
         laneWait = Math.min(guaranteed, spare);
       }
     } else if (lane === "background") {

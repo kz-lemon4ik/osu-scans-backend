@@ -1,4 +1,5 @@
 const IDLE_MS = 12_000;
+const MAX_ROUND_MS = 30_000;
 export const HOLD_MS = 3_500;
 
 export function holdFor(delay: number, elapsed: number): number {
@@ -35,8 +36,9 @@ export class RestoreTurns {
     this.players.set(source, turn);
     const waiting = turn.served && [...this.players.values()].some((other) => !other.served);
     if (waitMs > 0 || waiting) {
-      const round = Math.min(30_000, (this.players.size - 1) * 60_000 / perMinute);
-      const fair = turn.last === null ? 0 : turn.last + round - now;
+      const round = Math.min(MAX_ROUND_MS, (this.players.size - 1) * 60_000 / perMinute);
+      const shortWait = waitMs <= HOLD_MS && round < MAX_ROUND_MS;
+      const fair = turn.last === null || shortWait ? 0 : turn.last + round - now;
       const delay = !waitMs ? 500 : Math.min(60_000, Math.max(1000, waitMs, fair));
       turn.until = now + delay + IDLE_MS;
       return delay;

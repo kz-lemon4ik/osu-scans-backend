@@ -23,6 +23,7 @@ export type GateAnswer =
 interface Day {
   date: string;
   count: number;
+  restore?: number;
 }
 
 interface Item {
@@ -79,6 +80,7 @@ const LOGINS_PER_ADDRESS = 5;
 const ADDRESS_WINDOW_MS = 10 * MINUTE_MS;
 const PLAYER_CALLS_PER_MINUTE = 6;
 const MIN_RATE = LANE_FREE_SLOTS + 2;
+const UNLIMITED_RESTORE_CALLS = 0xffff_ffff;
 const MD5 = /^[0-9a-f]{32}$/;
 const USER_PATH = /^\/users\/[^/]+\/osu\?key=(id|username)$/;
 const CRAWL_FROM = "2007-01-01";
@@ -378,15 +380,6 @@ export class OsuGate extends DurableObject<Env> {
     return this.lowPriority(path, version, LANE, true);
   }
 
-  private restoreRemaining(source: string, extraSlots = 0): number {
-    const { ceiling, accountCeiling } = limits(this.env);
-    const used = this.usageOf(source);
-    return Math.max(0, Math.min(
-      Math.floor(accountCeiling * 0.9) - used,
-      ceiling - Math.floor(ceiling / 10) - this.day.count - extraSlots,
-    ));
-  }
-
   async restoreStats() {
     const now = Date.now();
     const { rate } = limits(this.env);
@@ -414,7 +407,7 @@ export class OsuGate extends DurableObject<Env> {
     return {
       players: this.restoreTurns.sizeWith(source, now),
       per_minute: this.slots.capacity(limits(this.env).rate, this.calls, now, this.playersDue(now)),
-      remaining_today: this.restoreRemaining(source),
+      remaining_today: UNLIMITED_RESTORE_CALLS,
     };
   }
 
@@ -454,10 +447,7 @@ export class OsuGate extends DurableObject<Env> {
     }
     const token = await this.freshToken(now);
     const cost = token ? 1 : 2;
-    if (this.overCeiling(ceiling) || (restoring && this.restoreRemaining(source, cost - 1) === 0)) {
-      if (restoring) this.restoreTurns.leave(source);
-      return { kind: "busy_today" };
-    }
+    if (!restoring && this.overCeiling(ceiling)) return { kind: "busy_today" };
     const lane = restoring ? "restore" : verification ? "verification" : "background";
     const wait = await this.takeSlots(cost, now, rate, lane, restoring ? source : undefined);
     if (wait > 0) {
@@ -468,7 +458,7 @@ export class OsuGate extends DurableObject<Env> {
       }
       return { kind: "busy", retryAfter: Math.max(1, Math.ceil(wait / 1000)) };
     }
-    this.counted(source);
+    if (!restoring) this.counted(source);
     return this.fetchCached(path, version, token, now);
   }
 
@@ -815,7 +805,7 @@ export class OsuGate extends DurableObject<Env> {
   private async takeSlots(count: number, at: number, rate: number, lane: Lane, source?: string): Promise<number> {
     const now = Math.max(at, Date.now());
     this.today();
-    if (this.day.count + count > limits(this.env).ceiling) return MINUTE_MS;
+    if (lane !== "restore" && this.day.count + count > limits(this.env).ceiling) return MINUTE_MS;
     const queued = lane === "restore" || lane === "verification" ? this.playersDue(now) : false;
     const active = this.restoreTurns.active(now) > 0;
     const delay = this.slots.delay(rate, this.calls, now, count, lane, active, queued);
@@ -825,7 +815,11 @@ export class OsuGate extends DurableObject<Env> {
     if (wait > 0) return wait;
     for (let i = 0; i < count; i++) this.calls = record(this.calls, now, rate);
     this.slots.spend(rate, now, count, lane);
-    this.day.count += count;
+    if (lane === "restore") {
+      this.day.restore = (this.day.restore ?? 0) + count;
+    } else {
+      this.day.count += count;
+    }
     await this.ctx.storage.put({ calls: this.calls, day: this.day, reservedCalls: this.slots.used });
     return 0;
   }

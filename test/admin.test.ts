@@ -40,7 +40,7 @@ describe("admin panel", () => {
     const result = await read({ cookie: await cookie(ADMIN) });
     expect(result.headers.get("cache-control")).toBe("private, no-store");
     expect(await result.json()).toMatchObject({
-      active: 0, waiting: 0, searches: [], calls: 0, rate: 60, per_minute: 45,
+      active: 0, waiting: 0, searches: [], calls: 0, rate: 60, per_minute: 55,
       minute: { ok: 0, waits: 0 }, today: { lists: 0, finished: 0, submitted: 0 },
     });
   });

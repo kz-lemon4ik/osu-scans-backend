@@ -333,6 +333,10 @@ export default {
       if (url.pathname === `/api/v1/restore/${osuId}/estimate` && !url.search) {
         return json(await gate.restoreEstimate(osuId), 200, { "cache-control": "private, no-store" });
       }
+      if (url.pathname === `/api/v1/restore/${osuId}/finish` && !url.search) {
+        await gate.restoreEvent(osuId, "finished");
+        return json({ released: true }, 200, { "cache-control": "private, no-store" });
+      }
       const match = url.pathname.match(/^\/api\/v1\/restore\/([1-9]\d{0,9})\/(maps|scores)\/(0|[1-9]\d{0,9})$/);
       if (!match || url.search) {
         return json({ error: "bad_request" }, 400);

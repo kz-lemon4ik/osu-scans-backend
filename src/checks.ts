@@ -210,7 +210,7 @@ async function runOne(env: Env, nowS: number): Promise<boolean> {
     formula: waiting.formula,
     scan,
   };
-  const read: Read = (path, version) => gateOf(env).lane(path, version);
+  const read: Read = (path, version) => gateOf(env).verify(path, version);
   const gathered: Gathered = waiting.facts === null ? {} : JSON.parse(waiting.facts);
   const known = factsOf(gathered);
   const first = await ask(env, Object.keys(known).length > 0 ? { submission, facts: known } : { submission });

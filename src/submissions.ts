@@ -369,6 +369,7 @@ export async function submit(request: Request, env: Env, nowS: number, ctx: Exec
     const raced = await sameScan(env.DB, osuId, hash);
     return raced ? json(raced) : tooSoon(await waitOf(env.DB, osuId, nowS));
   }
+  ctx.waitUntil(gateOf(env).restoreEvent(osuId, "submitted").catch(() => undefined));
   await warn(env, nowS, ctx);
   return json({ id, visibility: "private", status: "unverified" }, 201);
 }

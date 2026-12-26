@@ -2,6 +2,7 @@ import { settings, webSessionOf } from "./auth";
 import { budgetOf, costOf, usageOf } from "./budget";
 import { COUNTED, limitsOf } from "./browser";
 import type { Env } from "./env";
+import { gateOf } from "./gate";
 import { removePictures } from "./images";
 import { notify } from "./notify";
 import { forgetUnused } from "./replays";
@@ -284,6 +285,9 @@ export async function admin(request: Request, env: Env, nowS: number, path: stri
   }
   if (path === "accounts") {
     return accounts(env, url, nowS);
+  }
+  if (path === "restore") {
+    return Response.json(await gateOf(env).restoreStats(), { headers: { "cache-control": "private, no-store" } });
   }
   if (path === "overview") {
     return overview(env, nowS);

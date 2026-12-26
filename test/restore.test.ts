@@ -1,4 +1,5 @@
-import { SELF } from "cloudflare:test";
+import { SELF, env, abortAllDurableObjects } from "cloudflare:test";
+import { gateOf } from "../src/gate";
 import { afterEach, describe, expect, it } from "vitest";
 import { bearer, fakeOsu } from "./helpers";
 
@@ -11,6 +12,28 @@ async function restore(path: string, owner = 1, method = "POST") {
 }
 
 describe("restore", () => {
+  it("confirms successful searches once, without counting idle clients or estimates", async () => {
+    osu = fakeOsu(() => Response.json([]));
+    const gate = () => gateOf(env);
+    await restore("1/estimate");
+    expect((await restore("1/finish", 0)).status).toBe(401);
+    expect((await restore("2/finish")).status).not.toBe(200);
+    expect((await restore("1/finish")).status).toBe(200);
+    expect((await gate().restoreStats()).today.finished).toBe(0);
+    await restore("1/maps/100");
+    expect(await gate().restoreStats()).toMatchObject({
+      active: 1, searches: [{ phase: "maps", maps: 100 }], today: { lists: 1, finished: 0, submitted: 0 },
+    });
+    await restore("1/finish");
+    await restore("1/finish");
+    await gate().restoreEvent(1, "submitted");
+    await gate().restoreEvent(1, "submitted");
+    expect(await gate().restoreStats()).toMatchObject({ active: 0, today: { lists: 1, finished: 1, submitted: 1 } });
+    expect(osu.apiCalls()).toHaveLength(1);
+    await abortAllDurableObjects();
+    expect(await gate().restoreStats()).toMatchObject({ active: 0, today: { lists: 1, finished: 1, submitted: 1 } });
+  });
+
   it("only lets the signed-in player request their own history", async () => {
     osu = fakeOsu(() => undefined);
     expect((await restore("1/maps/0", 0)).status).toBe(401);

@@ -276,7 +276,7 @@ describe("maps", () => {
         .toArray();
       return { keys, tables };
     });
-    expect(kept.keys.every((key) => ["token", "calls", "day"].includes(key))).toBe(true);
+    expect(kept.keys.every((key) => ["token", "calls", "day", "reservedCalls"].includes(key))).toBe(true);
     expect(kept.tables).toEqual([]);
   });
 

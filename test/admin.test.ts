@@ -32,6 +32,19 @@ async function hallIds(): Promise<number[]> {
 }
 
 describe("admin panel", () => {
+  it("only exposes live Restore statistics to a signed-in web admin", async () => {
+    const read = (headers: Record<string, string>) => SELF.fetch("https://api.test/api/admin/restore", { headers });
+    expect((await read({})).status).toBe(404);
+    expect((await read(await bearer(ADMIN))).status).toBe(404);
+    expect((await read({ cookie: await cookie(7) })).status).toBe(404);
+    const result = await read({ cookie: await cookie(ADMIN) });
+    expect(result.headers.get("cache-control")).toBe("private, no-store");
+    expect(await result.json()).toMatchObject({
+      active: 0, waiting: 0, searches: [], calls: 0, rate: 60, per_minute: 45,
+      minute: { ok: 0, waits: 0 }, today: { lists: 0, finished: 0, submitted: 0 },
+    });
+  });
+
   it("only accepts explicit structured reports and leaves identity out of the admin log", async () => {
     const data = { version: "7.27.2", system: "linux", stages: ["songs", "maps"], error: "network" };
     const send = (headers: Record<string, string>, extra = {}) => SELF.fetch("https://api.test/api/v1/scan-reports", {

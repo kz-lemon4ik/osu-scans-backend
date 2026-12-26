@@ -127,6 +127,9 @@ describe("checks", () => {
       global_rank: null,
       hit_accuracy: 99,
     });
+    expect(userFacts(JSON.stringify({ statistics: { pp: 0, global_rank: null, hit_accuracy: 0, is_ranked: false } }))).toEqual({
+      pp: 0, global_rank: null, hit_accuracy: 0, is_ranked: false,
+    });
     expect(userFacts("{}")).toBeNull();
     expect(
       scoresOf(

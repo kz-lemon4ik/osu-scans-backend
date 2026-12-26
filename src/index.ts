@@ -14,6 +14,7 @@ import { fillTops } from "./tops";
 import { checkProgress, progressPage, trackProgress } from "./fixes";
 import { release } from "./releases";
 import { admin } from "./admin";
+import { scanReport } from "./reports";
 import { checkFormula } from "./formula";
 import { agree } from "./terms";
 import { DAILY, sweep } from "./sweep";
@@ -192,6 +193,9 @@ export default {
     if (url.pathname.startsWith("/api/v1/images/")) {
       return json({ error: "not_found" }, 404);
     }
+    if (url.pathname === "/api/v1/scan-reports") {
+      return scanReport(request, env, nowS);
+    }
     if (url.pathname.startsWith("/api/admin/")) {
       return admin(request, env, nowS, url.pathname.slice("/api/admin/".length), url);
     }
@@ -317,6 +321,36 @@ export default {
       }
       const source = await accountSource(request, env, nowS);
       return source === null ? loginRequired() : maps(request, env, gate, source);
+    }
+    if (url.pathname.startsWith("/api/v1/restore/")) {
+      if (request.method !== "POST") {
+        return json({ error: "method_not_allowed" }, 405, { allow: "POST" });
+      }
+      const osuId = await accountOf(bearerOf(request), env.DB, nowS);
+      if (osuId === null) {
+        return loginRequired();
+      }
+      if (url.pathname === `/api/v1/restore/${osuId}/estimate` && !url.search) {
+        return json(await gate.restoreEstimate(osuId), 200, { "cache-control": "private, no-store" });
+      }
+      const match = url.pathname.match(/^\/api\/v1\/restore\/([1-9]\d{0,9})\/(maps|scores)\/(0|[1-9]\d{0,9})$/);
+      if (!match || url.search) {
+        return json({ error: "bad_request" }, 400);
+      }
+      if (Number(match[1]) !== osuId) {
+        return json({ error: "not_your_scan" }, 403);
+      }
+      const kind = match[2] === "maps" ? "maps" : "scores";
+      const value = Number(match[3]);
+      if (value > 0xffffffff || (kind === "maps" ? value % 100 !== 0 : value === 0)) {
+        return json({ error: "bad_request" }, 400);
+      }
+      const result = await gate.restore(osuId, kind, value);
+      const response = kind === "scores" && result.kind === "ok" && result.status === 404
+        ? json({ scores: [] })
+        : answer(result);
+      response.headers.set("cache-control", "private, no-store");
+      return response;
     }
     const route = playerRoute(url);
     if (route.kind === "none") {

@@ -6,7 +6,7 @@ import { topMatches } from "./matches";
 import { LATEST, SHOWN } from "./listed";
 import { loadScan } from "./scans";
 import { MODS, TOP_ROWS, extrasOk, json, keptNumbers, ownList, privately, type SavedScan } from "./submissions";
-import { shownHistory } from "./timeline";
+import { historyOf, shownHistory } from "./timeline";
 import { gain, onlineOf, playsOfKind } from "./tops";
 import { GRADES } from "./values";
 
@@ -304,6 +304,10 @@ function detail(row: Row, scan: SavedScan | null, page: Page, files: Map<number,
       body.extras = extras.map(extraRow);
     } else if (!page.potential) {
       Object.assign(body, shownHistory(scan.timeline, scan.coverage, nowS));
+      const restored = historyOf(scan.restored_timeline, nowS);
+      if (restored) {
+        body.restored_history = restored;
+      }
       body.extras_count = extras.length;
     }
   }

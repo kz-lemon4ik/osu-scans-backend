@@ -42,6 +42,7 @@ export interface SavedScan {
   lost_ranked: number;
   potential?: Potential | null;
   timeline?: unknown;
+  restored_timeline?: unknown;
   coverage?: unknown;
 }
 
@@ -262,6 +263,12 @@ function sentOf(text: string, nowS: number): Sent | null {
     fields.timeline = history;
   } else {
     delete fields.timeline;
+  }
+  const restored = historyOf(fields.restored_timeline, nowS);
+  if (restored) {
+    fields.restored_timeline = restored;
+  } else {
+    delete fields.restored_timeline;
   }
   const potential = objectOf(fields.potential);
   if (potential) {

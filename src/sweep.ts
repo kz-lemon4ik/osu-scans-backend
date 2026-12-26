@@ -53,6 +53,8 @@ async function trimPrivate(env: Env): Promise<void> {
 export async function sweep(env: Env, nowS: number): Promise<void> {
   await env.DB.batch([
     env.DB.prepare("DELETE FROM sessions WHERE expires_at <= ?").bind(nowS),
+    env.DB.prepare("DELETE FROM scan_reports WHERE at <= ?").bind(nowS - 30 * 24 * HOUR_S),
+    env.DB.prepare("UPDATE scan_reports SET account = NULL WHERE account IS NOT NULL AND at <= ?").bind(nowS - 60),
     env.DB.prepare("DELETE FROM logins WHERE created_at <= ?").bind(nowS - LOGIN_TTL_S),
     env.DB.prepare("DELETE FROM submission_log WHERE at <= ?").bind(nowS - HOUR_S),
   ]);

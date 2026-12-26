@@ -470,6 +470,19 @@ describe("hall of fame", () => {
     }
   });
 
+  it("keeps reconstructed milestones separate even on an empty installation", async () => {
+    await account(8, "Newcomer");
+    const coverage = { kind: "none", first: null, missing: 1, late: false };
+    const restored = { ...timelineOf(), token: "x" };
+    await scanFor(8, scanOf(8, { restored_timeline: restored, coverage }));
+    const response = await SELF.fetch("https://api.test/api/submissions/8");
+    const body = await response.json<Record<string, unknown>>();
+    expect(body.history).toBeNull();
+    expect(body.restored_history).toEqual(timelineOf());
+    expect(body.coverage).toEqual(coverage);
+    expect(body.hall_places).not.toHaveProperty("reworks", expect.any(Number));
+  });
+
   it("leaves the history out when the scan has no replays of the player", async () => {
     await account(8, "Newcomer");
     const none = { kind: "none", first: null, missing: 1, late: false };

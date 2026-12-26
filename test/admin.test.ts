@@ -32,6 +32,29 @@ async function hallIds(): Promise<number[]> {
 }
 
 describe("admin panel", () => {
+  it("only accepts explicit structured reports and leaves identity out of the admin log", async () => {
+    const data = { version: "7.27.2", system: "linux", stages: ["songs", "maps"], error: "network" };
+    const send = (headers: Record<string, string>, extra = {}) => SELF.fetch("https://api.test/api/v1/scan-reports", {
+      method: "POST", headers, body: JSON.stringify({ ...data, ...extra }),
+    });
+    const web = { cookie: await cookie(11), origin: SITE };
+    const app = await bearer(7);
+    expect((await send({ origin: SITE })).status).toBe(401);
+    expect((await send({ ...web, origin: "https://other.test" })).status).toBe(403);
+    for (const bad of [{ system: "Player7" }, { log: "secret" }, { stages: ["/games/osu!/Songs/sample.osu"] }, { error: "a".repeat(900) }, { version: "token" }]) {
+      expect((await send(app, bad)).status).toBe(400);
+    }
+    expect((await send(app)).status).toBe(200);
+    expect((await send(app)).status).toBe(429);
+    expect((await send(web)).status).toBe(200);
+    const read = async (id: number) => SELF.fetch("https://api.test/api/admin/log", { headers: { cookie: await cookie(id) } });
+    expect((await read(11)).status).toBe(404);
+    const rows = await (await read(ADMIN)).json<{ detail: string; osu_id: null; username: null }[]>();
+    expect(rows).toHaveLength(2);
+    expect(rows.every((r) => r.osu_id === null && r.username === null)).toBe(true);
+    expect(rows.map((r) => r.detail).sort()).toEqual(["Desktop", "Web"].map((kind) => kind + " · 7.27.2 · linux · songs → maps · network"));
+  });
+
   it("does not exist for guests, other players or the program's tokens", async () => {
     const other = await cookie(5);
     const app = await bearer(ADMIN);

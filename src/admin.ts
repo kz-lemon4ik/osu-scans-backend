@@ -240,7 +240,10 @@ async function account(env: Env, osuId: number, nowS: number): Promise<Response>
 
 async function log(env: Env): Promise<Response> {
   const { results } = await env.DB.prepare(
-    "SELECT l.at, l.osu_id, a.username, l.action, l.submission_id, l.detail FROM admin_log l LEFT JOIN accounts a ON a.osu_id = l.osu_id ORDER BY l.id DESC LIMIT 100",
+    `SELECT at, osu_id, username, action, submission_id, detail FROM (
+      SELECT l.at, l.osu_id, a.username, l.action, l.submission_id, l.detail, l.id FROM admin_log l LEFT JOIN accounts a ON a.osu_id = l.osu_id
+      UNION ALL SELECT at, NULL, NULL, 'scan_report', NULL, detail, id FROM scan_reports
+    ) ORDER BY at DESC, id DESC LIMIT 100`,
   ).all();
   return json(results);
 }

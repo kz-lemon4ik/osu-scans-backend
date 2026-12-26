@@ -1,5 +1,6 @@
 import gzip
 import hashlib
+import http.client
 import http.server
 import io
 import json
@@ -12,6 +13,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import zlib
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 BIN = os.environ.get("SCAN_BIN", "/app/bin")
@@ -140,9 +142,15 @@ def fetch_map(md5, songs):
     for attempt in range(4):
         try:
             with urllib.request.urlopen(f"{LIBRARY}/{md5}", timeout=60) as response:
-                data = gzip.decompress(response.read())
-            if hashlib.md5(data).hexdigest() != md5:
-                return False
+                try:
+                    data = gzip.decompress(response.read())
+                except (gzip.BadGzipFile, EOFError, zlib.error, http.client.IncompleteRead):
+                    data = None
+            if data is None or hashlib.md5(data).hexdigest() != md5:
+                if attempt == 3:
+                    return False
+                time.sleep(1 + attempt * 2)
+                continue
             with open(os.path.join(songs, f"{md5}.osu"), "wb") as file:
                 file.write(data)
             return True

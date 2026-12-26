@@ -2,6 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import { sha256Hex } from "./auth";
 import type { Env } from "./env";
 import { type Token, getApi, requestToken } from "./osu";
+import { RestoreTurns } from "./restore-turns";
 import { record, slotDelay } from "./window";
 
 export interface QueueStats {
@@ -131,6 +132,8 @@ export class OsuGate extends DurableObject<Env> {
   private loginsByAddress = new Map<string, number[]>();
   private salt = crypto.randomUUID();
   private running = false;
+  private restoreTurns = new RestoreTurns();
+  private restoring = new Set<string>();
   private playerCalls = new Map<string, number[]>();
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -366,6 +369,42 @@ export class OsuGate extends DurableObject<Env> {
   }
 
   async lane(path: string, version?: string): Promise<GateAnswer> {
+    return this.lowPriority(path, version, LANE);
+  }
+
+  private restoreRemaining(source: string, extraSlots = 0): number {
+    const { ceiling, accountCeiling } = limits(this.env);
+    const used = this.usageOf(source);
+    return Math.max(0, Math.min(
+      Math.floor(accountCeiling * 0.9) - used,
+      ceiling - Math.floor(ceiling / 10) - this.day.count - extraSlots,
+    ));
+  }
+
+  async restoreEstimate(osuId: number) {
+    const source = `acct:${osuId}`;
+    return {
+      players: this.restoreTurns.sizeWith(source, Date.now()),
+      per_minute: limits(this.env).rate - LANE_FREE_SLOTS,
+      remaining_today: this.restoreRemaining(source),
+    };
+  }
+
+  async restore(osuId: number, kind: "maps" | "scores", value: number): Promise<GateAnswer> {
+    const path = kind === "maps"
+      ? `/users/${osuId}/beatmapsets/most_played?limit=100&offset=${value}`
+      : `/beatmaps/${value}/scores/users/${osuId}/all?ruleset=osu`;
+    const source = `acct:${osuId}`;
+    if (this.restoring.has(source)) return { kind: "busy", retryAfter: 1 };
+    this.restoring.add(source);
+    try {
+      return await this.lowPriority(path, "20240529", source);
+    } finally {
+      this.restoring.delete(source);
+    }
+  }
+
+  private async lowPriority(path: string, version: string | undefined, source: string): Promise<GateAnswer> {
     const { rate, ceiling } = limits(this.env);
     const now = Date.now();
     this.purgeCache(now);
@@ -379,15 +418,18 @@ export class OsuGate extends DurableObject<Env> {
     if (this.playersDue(now)) {
       return { kind: "busy", retryAfter: 1 };
     }
-    if (this.overCeiling(ceiling)) {
+    const restoring = source !== LANE;
+    const token = await this.freshToken(now);
+    const cost = token ? 1 : 2;
+    if (this.overCeiling(ceiling) || (restoring && this.restoreRemaining(source, cost - 1) === 0)) {
+      if (restoring) this.restoreTurns.leave(source);
       return { kind: "busy_today" };
     }
-    const token = await this.freshToken(now);
-    const wait = await this.takeSlots(token ? 1 : 2, now, rate - LANE_FREE_SLOTS, rate);
+    const wait = await this.takeSlots(cost, now, rate - LANE_FREE_SLOTS, rate, restoring ? source : undefined);
     if (wait > 0) {
       return { kind: "busy", retryAfter: Math.max(1, Math.ceil(wait / 1000)) };
     }
-    this.counted(LANE);
+    this.counted(source);
     return this.fetchCached(path, version, token, now);
   }
 
@@ -731,8 +773,9 @@ export class OsuGate extends DurableObject<Env> {
     return token.value;
   }
 
-  private async takeSlots(count: number, now: number, limit: number, keep: number): Promise<number> {
-    const wait = slotDelay(this.calls, now, limit - count + 1);
+  private async takeSlots(count: number, now: number, limit: number, keep: number, restore?: string): Promise<number> {
+    const delay = slotDelay(this.calls, now, limit - count + 1);
+    const wait = restore ? this.restoreTurns.reserve(restore, now, delay) : delay;
     if (wait > 0) {
       return wait;
     }

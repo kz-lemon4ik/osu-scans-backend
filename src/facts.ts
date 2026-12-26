@@ -6,6 +6,7 @@ const SCORES_VERSION = "20240529";
 export type Read = (path: string, version?: string) => Promise<GateAnswer>;
 
 export interface OsuUser {
+  is_ranked?: boolean;
   pp: number;
   global_rank: number | null;
   hit_accuracy: number;
@@ -84,7 +85,10 @@ export function userFacts(body: string): OsuUser | null {
   if (!statistics || pp === null || accuracy === null) {
     return null;
   }
-  return { pp, global_rank: numberOrNull(statistics.global_rank), hit_accuracy: accuracy };
+  return {
+    pp, global_rank: numberOrNull(statistics.global_rank), hit_accuracy: accuracy,
+    ...(typeof statistics.is_ranked === "boolean" ? { is_ranked: statistics.is_ranked } : {}),
+  };
 }
 
 export function scoresOf(body: string): OnlineScore[] | null {
